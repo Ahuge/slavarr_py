@@ -7,12 +7,12 @@ class TestTransmissionHumanStatus:
         "status_code,expected",
         [
             (0, "stopped"),
-            (1, "check_wait"),
-            (2, "check"),
-            (3, "download"),
-            (4, "seed"),
-            (5, "isolated"),
-            (6, "stalled"),
+            (1, "waiting to check"),
+            (2, "checking"),
+            (3, "waiting to download"),
+            (4, "downloading"),
+            (5, "waiting to seed"),
+            (6, "seeding"),
             (99, "unknown"),
         ],
     )

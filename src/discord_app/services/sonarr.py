@@ -113,10 +113,10 @@ class SonarrClient:
         return None
 
     async def get_queue(self) -> list[dict]:
-        """Get current download queue; tolerate either {records:[...]} or raw list."""
+        """Get the whole download queue (the default page is only 10 items); tolerate either {records:[...]} or raw list."""
         url = f"{self.base_url}/api/v3/queue"
         headers = {"X-Api-Key": self.api_key}
-        r = await self._client.get(url, headers=headers)
+        r = await self._client.get(url, headers=headers, params={"pageSize": 1000})
         r.raise_for_status()
         data = r.json()
         return data.get("records", data) if isinstance(data, dict) else data
