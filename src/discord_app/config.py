@@ -19,12 +19,11 @@ class Settings(BaseModel):
     bot_max_content: int = 10
     db_path: str = "/app/data/slavarr.db"
     port: int = 3001
-    invite_permissions: int = 414464720896  # adjust as needed
-    # Root folders (used automatically; no UI prompts)
+    invite_permissions: int = 414464720896
     sonarr_root_folder: str = "/tv"
     radarr_root_folder: str = "/movies"
-
-    # Transmission (optional)
+    sonarr_root_folder_family: str = "/kidstv"
+    radarr_root_folder_family: str = "/kidsmovies"
     transmission_url: str | None = None
     transmission_user: str | None = None
     transmission_password: str | None = None
@@ -50,6 +49,8 @@ def load_settings() -> Settings:
         sonarr_monitor=os.getenv("SONARR_MONITOR", "true").lower() == "true",
         sonarr_root_folder=os.getenv("SONARR_ROOT_FOLDER", "/tv"),
         radarr_root_folder=os.getenv("RADARR_ROOT_FOLDER", "/movies"),
+        sonarr_root_folder_family=os.getenv("SONARR_ROOT_FOLDER_FAMILY", "/kidstv"),
+        radarr_root_folder_family=os.getenv("RADARR_ROOT_FOLDER_FAMILY", "/kidsmovies"),
         bot_max_content=int(os.getenv("BOT_MAX_CONTENT", "10")),
         db_path=os.getenv("DB_PATH", "/app/data/slavarr.db"),
         port=int(os.getenv("PORT", "3001")),

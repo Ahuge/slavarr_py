@@ -123,16 +123,60 @@ class MovieSelectView(discord.ui.View):
                 "ℹ️ That movie is already in Radarr.", ephemeral=True
             )
             return
-        # Start quality selection flow (no root folder prompt)
-        view = QualityOnlyMovieView(tmdb_id)
-        # First response already deferred; send a followup with components
+        # Start content type + quality selection flow
         profiles = await bot.radarr.list_quality_profiles()
-        select = QualitySelect(profiles, kind="movie", payload={"tmdb_id": tmdb_id})
-        view.clear_items()
-        view.add_item(select)
+        
+        # Create a combined view with content type first, then quality
+        view = MovieContentTypeView(tmdb_id, profiles)
         await interaction.followup.send(
-            "Pick a quality profile:", view=view, ephemeral=True
+            "Select content type and quality profile:",
+            view=view,
+            ephemeral=True
         )
+
+
+class ContentTypeSelect(discord.ui.Select):
+    """Select content type: Regular or Family"""
+    def __init__(self, kind: str):
+        options = [
+            discord.SelectOption(label="Regular", value="regular", emoji="🎬"),
+            discord.SelectOption(label="Family", value="family", emoji="👶"),
+        ]
+        super().__init__(
+            placeholder="Regular or Family content?",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+        self.kind = kind
+
+    async def callback(self, interaction: discord.Interaction):
+        view: MovieContentTypeView | SeriesContentTypeView = self.view
+        view.content_type = self.values[0]
+        await interaction.response.defer(ephemeral=True)
+        await interaction.followup.send(
+            f"Content type set to **{'Regular' if self.values[0] == 'regular' else 'Family'}**. Now pick a quality profile.",
+            ephemeral=True
+        )
+
+
+class MovieContentTypeView(discord.ui.View):
+    def __init__(self, tmdb_id: int, profiles: list[dict], timeout: float | None = 120.0):
+        super().__init__(timeout=timeout)
+        self.tmdb_id = tmdb_id
+        self.content_type = "regular"  # default
+        self.add_item(ContentTypeSelect("movie"))
+        self.add_item(QualitySelect(profiles, kind="movie", payload={"tmdb_id": tmdb_id}))
+
+
+class SeriesContentTypeView(discord.ui.View):
+    def __init__(self, tvdb_id: int | None, tmdb_id: int | None, profiles: list[dict], timeout: float | None = 180.0):
+        super().__init__(timeout=timeout)
+        self.tvdb_id = tvdb_id
+        self.tmdb_id = tmdb_id
+        self.content_type = "regular"  # default
+        self.add_item(ContentTypeSelect("series"))
+        self.add_item(SeriesQualitySelect(profiles))
 
 
 class QualityOnlyMovieView(discord.ui.View):
@@ -472,7 +516,7 @@ class ContentCommands(commands.Cog):
 
 class SeriesAddWizardView(discord.ui.View):
     """
-    Combined UI: choose quality profile + one or more seasons, then confirm.
+    Combined UI: choose content type + quality profile + one or more seasons, then confirm.
     If the series exists, we update monitored seasons and optionally profile;
     if new, we add with only the selected seasons monitored.
     """
@@ -487,6 +531,8 @@ class SeriesAddWizardView(discord.ui.View):
         self.is_new_series = is_new_series
         self.selected_quality_id: int | None = None
         self.selected_seasons: set[int] = set()
+        self.content_type = "regular"  # default
+        self.add_item(ContentTypeSelect("series"))
         self.add_item(SeriesQualitySelect(profiles))
         self.add_item(SeasonMultiSelect(seasons_source, season_counts, is_new_series))
         self.add_item(ConfirmSeriesAddButton())
@@ -563,11 +609,16 @@ class ConfirmSeriesAddButton(discord.ui.Button):
                 await interaction.followup.send("✅ Series updated with selected seasons and profile.", ephemeral=True)
             else:
                 # New add with selected seasons monitored only
+                content_type = getattr(view, "content_type", "regular")
+                root_folder = (
+                    bot.settings.sonarr_root_folder_family if content_type == "family"
+                    else bot.settings.sonarr_root_folder
+                )
                 data = await bot.sonarr.add_series(
                     tvdb_id=view.tvdb_id,
                     tmdb_id=view.tmdb_id,
                     quality_profile_id=view.selected_quality_id,
-                    root_folder_path=bot.settings.sonarr_root_folder,
+                    root_folder_path=root_folder,
                     monitored=True,
                     seasons_override=seasons_override,
                 )
@@ -859,13 +910,22 @@ class QualitySelect(discord.ui.Select):
         qid_s, qlabel = raw.split("|", 1)
         qid = int(qid_s)
         await interaction.response.defer(thinking=True, ephemeral=True)
+        
+        # Get root folder based on content type
+        view = self.view
+        content_type = getattr(view, "content_type", "regular")
+        root_folder = (
+            bot.settings.radarr_root_folder_family if content_type == "family" 
+            else bot.settings.radarr_root_folder
+        )
+        
         try:
             if self.kind == "movie":
                 tmdb_id = self.payload["tmdb_id"]
                 data = await bot.radarr.add_movie(
                     tmdb_id=tmdb_id,
                     quality_profile_id=qid,
-                    root_folder_path=bot.settings.radarr_root_folder,
+                    root_folder_path=root_folder,
                     monitored=bot.settings.radarr_monitor,
                 )
                 title = data.get("title") or "Movie"
@@ -881,11 +941,16 @@ class QualitySelect(discord.ui.Select):
             else:
                 tvdb_id = self.payload.get("tvdb_id")
                 tmdb_id = self.payload.get("tmdb_id")
+                content_type = getattr(self.view, "content_type", "regular")
+                root_folder = (
+                    bot.settings.sonarr_root_folder_family if content_type == "family"
+                    else bot.settings.sonarr_root_folder
+                )
                 data = await bot.sonarr.add_series(
                     tvdb_id=tvdb_id,
                     tmdb_id=tmdb_id,
                     quality_profile_id=qid,
-                    root_folder_path=bot.settings.sonarr_root_folder,
+                    root_folder_path=root_folder,
                     monitored=bot.settings.sonarr_monitor
                     if hasattr(bot.settings, "sonarr_monitor")
                     else True,
