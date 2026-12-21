@@ -7,6 +7,7 @@ import pytest
 
 import discord_app.discord_bot as b
 import discord_app.version_picker as vp
+from discord_app.replacer import ReplaceError, Replacer
 from discord_app.services.radarr import MovieResult, RadarrClient
 from discord_app.services.sonarr import SeriesResult, SonarrClient
 
@@ -122,6 +123,17 @@ class TestPicker:
         kwargs = interaction.edit_original_response.call_args.kwargs
         assert "Couldn't grab" in kwargs["content"] and kwargs["view"] is view
 
+    async def test_replace_problem_is_explained(self, interaction):
+        replace = AsyncMock(side_effect=ReplaceError("Already on its way."))
+        view = vp.VersionPickerView(AsyncMock(), [release()], "movie_status", replace=replace)
+        await select(view, interaction, "0")
+        await child(view, vp.GrabButton).callback(interaction)
+        assert "Already on its way" in interaction.edit_original_response.call_args.kwargs["content"]
+
+    async def test_pick_for_me_is_off_when_everything_has_problems(self):
+        view = vp.VersionPickerView(AsyncMock(), [release(rejections=["No seeders"])], "movie_status")
+        assert child(view, vp.PickForMeButton).disabled
+
     async def test_changing_page_clears_the_selection(self, interaction):
         view = self.picker(30)
         await select(view, interaction, "0")
@@ -136,7 +148,10 @@ class TestPicker:
 class TestCommands:
     @pytest.fixture
     def cog(self):
-        bot = MagicMock(radarr=AsyncMock(spec=RadarrClient), sonarr=AsyncMock(spec=SonarrClient))
+        bot = MagicMock(
+            radarr=AsyncMock(spec=RadarrClient), sonarr=AsyncMock(spec=SonarrClient), replacer=AsyncMock(spec=Replacer)
+        )
+        bot.replacer.releases_to_avoid.return_value = {}
         bot.sonarr.search_series.return_value = [SeriesResult(title="S", tvdbId=5)]
         bot.sonarr.get_series_by_tvdb_or_tmdb.return_value = {"id": 8, "title": "Show"}
         bot.sonarr.get_episode_list.return_value = [
@@ -158,13 +173,65 @@ class TestCommands:
         radarr.search_movies.return_value = [MovieResult(title="A", tmdbId=1), MovieResult(title="B", tmdbId=2)]
         radarr.get_movie_by_tmdb.side_effect = [
             None,
-            {"id": 7, "title": "B", "year": 2024, "movieFile": {"size": 2e9, "quality": {"quality": {"name": "DVD"}}}},
+            {"id": 7, "title": "B", "year": 2024, "movieFile": {"id": 70, "size": 2e9, "quality": {"quality": {"name": "DVD"}}}},
         ]
         radarr.get_releases.return_value = [release()]
         call = await self.movie(cog, interaction)
         radarr.get_releases.assert_awaited_once_with(7)
         assert "You have: DVD, 2.0 GB" in call.args[0]
         assert call.kwargs["view"].service is radarr
+
+    async def test_replacing_a_movie(self, cog, interaction):
+        radarr = cog.bot.radarr
+        radarr.search_movies.return_value = [MovieResult(title="B", tmdbId=2)]
+        radarr.get_movie_by_tmdb.return_value = {
+            "id": 7, "title": "B", "year": 2024, "movieFile": {"id": 70, "quality": {}, "size": 1}
+        }
+        radarr.get_releases.return_value = [release(1), release(2)]
+        cog.bot.replacer.releases_to_avoid.return_value = {release(1)["title"]: "This is the version you have now"}
+        view = (await self.movie(cog, interaction)).kwargs["view"]
+        await child(view, vp.PickForMeButton).callback(interaction)
+        assert view.releases[view.selected]["title"] == release(2)["title"]  # not the current one
+        cog.bot.replacer.start.assert_not_called()
+        button = child(view, vp.GrabButton)
+        assert button.label == "Replace my copy"
+        await button.callback(interaction)
+        kwargs = cog.bot.replacer.start.call_args.kwargs
+        assert (kwargs["service"], kwargs["item_id"], kwargs["files"]) == ("radarr", 7, {7: 70})
+        radarr.post_release.assert_not_called()
+
+    async def test_current_version_is_recognised_without_history(self, cog, interaction):
+        radarr = cog.bot.radarr
+        radarr.search_movies.return_value = [MovieResult(title="B", tmdbId=2)]
+        same = release(1)
+        radarr.get_movie_by_tmdb.return_value = {
+            "id": 7, "title": "B", "year": 2024,
+            "movieFile": {"id": 70, "quality": same["quality"], "size": same["size"] * 0.99},
+        }
+        radarr.get_releases.return_value = [same, release(2, size=8_000_000_000)]
+        view = (await self.movie(cog, interaction)).kwargs["view"]
+        assert vp.concerns(view.releases[0]) == []
+        assert vp.concerns(view.releases[1]) == ["This looks like the version you have now"]
+
+    async def test_replacing_a_season(self, cog, interaction):
+        sonarr = cog.bot.sonarr
+        sonarr.get_episode_list.return_value = [
+            {"id": 80, "seasonNumber": 1, "episodeNumber": 1, "episodeFileId": 500},
+            {"id": 81, "seasonNumber": 1, "episodeNumber": 2, "episodeFileId": 0},
+        ]
+        sonarr.get_releases_for_season.return_value = [release()]
+        call = await self.series(cog, interaction, 1)
+        assert "1 of 2 episode(s)" in call.args[0]
+        await call.kwargs["view"].replace(interaction, release())
+        kwargs = cog.bot.replacer.start.call_args.kwargs
+        assert (kwargs["files"], kwargs["season"]) == ({80: 500, 81: 0}, 1)
+
+    async def test_bad_version_button_uses_the_latest_file(self, cog, interaction):
+        cog.show_movie_versions = AsyncMock()
+        cog.bot.radarr.get_movie_by_id.return_value = {"id": 7, "movieFile": {"id": 71}}
+        view = b.BadVersionView(cog, {"id": 7, "movieFile": {"id": 70}})
+        await view.children[0].callback(interaction)
+        assert cog.show_movie_versions.call_args.args[1]["movieFile"]["id"] == 71
 
     async def test_movie_not_added_or_no_versions(self, cog, interaction):
         radarr = cog.bot.radarr

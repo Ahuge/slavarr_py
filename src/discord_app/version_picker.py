@@ -4,6 +4,7 @@ import math
 
 import discord
 
+from discord_app.replacer import ReplaceError
 from discord_app.ui import SafeView
 
 log = logging.getLogger(__name__)
@@ -29,7 +30,8 @@ def size_text(size) -> str:
 
 def concerns(release: dict) -> list[str]:
     """Reasons to be wary of this version, ignoring that a file already exists."""
-    return [
+    avoid = [release["avoid"]] if release.get("avoid") else []
+    return avoid + [
         str(r) for r in release.get("rejections") or []
         if not str(r).lower().startswith(EXISTING_FILE_PREFIXES)
     ]
@@ -39,6 +41,12 @@ def replaces_file(release: dict) -> bool:
     return any(
         str(r).lower().startswith(EXISTING_FILE_PREFIXES) for r in release.get("rejections") or []
     )
+
+
+def looks_like(release: dict, file: dict) -> bool:
+    """Same quality and nearly the same size: probably the release this file came from."""
+    size, file_size = release.get("size") or 0, file.get("size") or 0
+    return bool(file_size) and quality_name(release) == quality_name(file) and abs(size - file_size) <= 0.02 * file_size
 
 
 def episode_text(release: dict) -> str | None:
@@ -66,7 +74,7 @@ def sort_releases(releases: list[dict]) -> list[dict]:
     )
 
 
-def release_embed(release: dict) -> discord.Embed:
+def release_embed(release: dict, replacing: bool = False) -> discord.Embed:
     problems = concerns(release)
     embed = discord.Embed(
         title=_clip(release.get("title") or "Unnamed release", 256),
@@ -91,7 +99,14 @@ def release_embed(release: dict) -> discord.Embed:
         embed.add_field(
             name="⚠️ Possible problems", value=_clip("\n".join(f"• {p}" for p in problems), 1024), inline=False
         )
-    if replaces_file(release):
+    if replacing:
+        embed.add_field(
+            name="🔁 This replaces your copy",
+            value="Your current copy stays until this one has downloaded and passed its checks. "
+            "It is then swapped, and the old file is removed.",
+            inline=False,
+        )
+    elif replaces_file(release):
         embed.add_field(
             name="ℹ️ You already have a copy",
             value="Your current file stays until this one is imported. If this version ranks the same or "
@@ -104,10 +119,14 @@ def release_embed(release: dict) -> discord.Embed:
 class VersionPickerView(SafeView):
     """Pick a version to see its details, then confirm with the Grab button."""
 
-    def __init__(self, service, releases: list[dict], status_command: str, timeout: float | None = 600.0):
+    def __init__(self, service, releases: list[dict], status_command: str, *, replace=None,
+                 avoid: dict[str, str] | None = None, timeout: float | None = 600.0):
+        """`replace(interaction, release)` is used instead of a plain grab when a copy exists.
+        `avoid` maps release names to a reason not to pick them."""
         super().__init__(timeout=timeout)
         self.service = service  # RadarrClient or SonarrClient
-        self.releases = sort_releases(releases)
+        self.replace = replace
+        self.releases = sort_releases([{**r, "avoid": (avoid or {}).get(r.get("title"))} for r in releases])
         self.status_command = status_command
         self.selected: int | None = None
         self.page = 0
@@ -130,7 +149,15 @@ class VersionPickerView(SafeView):
         if self.pages > 1:
             self.add_item(PageButton("◀ Previous", -1, disabled=self.page == 0))
             self.add_item(PageButton("Next ▶", 1, disabled=self.page >= self.pages - 1))
-        self.add_item(GrabButton(disabled=self.selected is None))
+        self.add_item(PickForMeButton(disabled=not self.releases or bool(concerns(self.releases[0]))))
+        self.add_item(GrabButton(replacing=self.replace is not None, disabled=self.selected is None))
+
+    async def show_selected(self, interaction: discord.Interaction, index: int):
+        self.selected = index
+        self.page = index // PAGE_SIZE
+        self.rebuild()
+        embed = release_embed(self.releases[index], replacing=self.replace is not None)
+        await interaction.response.edit_message(content=self.summary(), embed=embed, view=self)
 
 
 class VersionSelect(discord.ui.Select):
@@ -150,11 +177,7 @@ class VersionSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction):
         view: VersionPickerView = self.view  # type: ignore
-        view.selected = int(self.values[0])
-        view.rebuild()
-        await interaction.response.edit_message(
-            content=view.summary(), embed=release_embed(view.releases[view.selected]), view=view
-        )
+        await view.show_selected(interaction, int(self.values[0]))
 
 
 class PageButton(discord.ui.Button):
@@ -170,9 +193,24 @@ class PageButton(discord.ui.Button):
         await interaction.response.edit_message(content=view.summary(), embed=None, view=view)
 
 
-class GrabButton(discord.ui.Button):
+class PickForMeButton(discord.ui.Button):
+    """Selects the best-ranked version without known problems; the user still confirms."""
+
     def __init__(self, disabled: bool):
-        super().__init__(label="Grab this version", style=discord.ButtonStyle.success, disabled=disabled)
+        super().__init__(label="Pick for me", style=discord.ButtonStyle.primary, disabled=disabled)
+
+    async def callback(self, interaction: discord.Interaction):
+        view: VersionPickerView = self.view  # type: ignore
+        await view.show_selected(interaction, 0)  # the best one is sorted first
+
+
+class GrabButton(discord.ui.Button):
+    def __init__(self, replacing: bool, disabled: bool):
+        super().__init__(
+            label="Replace my copy" if replacing else "Grab this version",
+            style=discord.ButtonStyle.danger if replacing else discord.ButtonStyle.success,
+            disabled=disabled,
+        )
 
     async def callback(self, interaction: discord.Interaction):
         view: VersionPickerView = self.view  # type: ignore
@@ -180,7 +218,13 @@ class GrabButton(discord.ui.Button):
         # Remove the controls first, so a double click can't grab twice
         await interaction.response.edit_message(content="⏳ Sending to the download client…", view=None)
         try:
-            await view.service.post_release(release["guid"], int(release.get("indexerId") or 0))
+            if view.replace:
+                await view.replace(interaction, release)
+            else:
+                await view.service.post_release(release["guid"], int(release.get("indexerId") or 0))
+        except ReplaceError as e:
+            await interaction.edit_original_response(content=f"ℹ️ {e}", view=view)
+            return
         except Exception as e:
             log.warning("Grab failed: %r", e)
             await interaction.edit_original_response(
@@ -190,6 +234,7 @@ class GrabButton(discord.ui.Button):
             return
         log.info("%s grabbed %s", interaction.user, release.get("title"))
         view.stop()
-        await interaction.edit_original_response(
-            content=f"✅ Download started. Use `/{view.status_command}` to follow it."
-        )
+        message = f"✅ Download started. Use `/{view.status_command}` to follow it."
+        if view.replace:
+            message += " I'll message you when it has replaced your copy, or check `/replacements`."
+        await interaction.edit_original_response(content=message)

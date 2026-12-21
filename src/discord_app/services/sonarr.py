@@ -122,12 +122,14 @@ class SonarrClient:
         return data.get("records", data) if isinstance(data, dict) else data
 
     async def get_history_for_series(
-        self, series_id: int, page_size: int = 10
+        self, series_id: int, page_size: int = 10, season_number: int | None = None
     ) -> list[dict]:
         """Recent history for a given series id."""
         url = f"{self.base_url}/api/v3/history/series"
         headers = {"X-Api-Key": self.api_key}
         params = {"seriesId": series_id, "pageSize": page_size, "includeSeries": "true"}
+        if season_number is not None:
+            params["seasonNumber"] = season_number
         r = await self._client.get(url, headers=headers, params=params)
         r.raise_for_status()
         data = r.json()
@@ -362,6 +364,57 @@ class SonarrClient:
                 if items:
                     return items[0]
         return None
+
+    async def current_files(self, series_id: int) -> dict[int, int]:
+        """Map episode ids to their current file ids, for episodes that have one."""
+        return {e["id"]: e["episodeFileId"] for e in await self.get_episode_list(series_id) if e.get("episodeFileId")}
+
+    async def get_command(self, command_id: int) -> dict | None:
+        r = await self._client.get(
+            f"{self.base_url}/api/v3/command/{command_id}", headers={"X-Api-Key": self.api_key}
+        )
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.json()
+
+    async def preview_import(self, download_id: str) -> list[dict]:
+        """List a finished download's files, with any objections to importing them."""
+        r = await self._client.get(
+            f"{self.base_url}/api/v3/manualimport",
+            headers={"X-Api-Key": self.api_key},
+            params={"downloadId": download_id, "filterExistingFiles": "false"},
+            timeout=120.0,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def import_files(self, files: list[dict], download_id: str) -> dict:
+        """Import files from preview_import, replacing any existing ones. Returns the command."""
+        payload = {
+            "name": "ManualImport",
+            "importMode": "auto",
+            "files": [
+                {
+                    "path": f["path"],
+                    "folderName": f.get("folderName") or "",
+                    "seriesId": f["series"]["id"],
+                    "episodeIds": [e["id"] for e in f["episodes"]],
+                    "releaseType": f.get("releaseType") or "unknown",
+                    "quality": f["quality"],
+                    "languages": f.get("languages") or [],
+                    "releaseGroup": f.get("releaseGroup") or "",
+                    "indexerFlags": f.get("indexerFlags") or 0,
+                    "downloadId": download_id,
+                }
+                for f in files
+            ],
+        }
+        r = await self._client.post(
+            f"{self.base_url}/api/v3/command", headers={"X-Api-Key": self.api_key}, json=payload
+        )
+        r.raise_for_status()
+        return r.json()
 
     async def close(self):
         await self._client.aclose()

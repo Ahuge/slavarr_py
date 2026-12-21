@@ -171,5 +171,55 @@ class RadarrClient:
         r.raise_for_status()
         return r.json()
 
+    async def current_files(self, movie_id: int) -> dict[int, int]:
+        """Map the movie id to its current file id, if it has one."""
+        file = ((await self.get_movie_by_id(movie_id)) or {}).get("movieFile")
+        return {movie_id: file["id"]} if file else {}
+
+    async def get_command(self, command_id: int) -> dict | None:
+        r = await self._client.get(
+            f"{self.base_url}/api/v3/command/{command_id}", headers={"X-Api-Key": self.api_key}
+        )
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.json()
+
+    async def preview_import(self, download_id: str) -> list[dict]:
+        """List a finished download's files, with any objections to importing them."""
+        r = await self._client.get(
+            f"{self.base_url}/api/v3/manualimport",
+            headers={"X-Api-Key": self.api_key},
+            params={"downloadId": download_id, "filterExistingFiles": "false"},
+            timeout=120.0,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def import_files(self, files: list[dict], download_id: str) -> dict:
+        """Import files from preview_import, replacing any existing ones. Returns the command."""
+        payload = {
+            "name": "ManualImport",
+            "importMode": "auto",
+            "files": [
+                {
+                    "path": f["path"],
+                    "folderName": f.get("folderName") or "",
+                    "movieId": f["movie"]["id"],
+                    "quality": f["quality"],
+                    "languages": f.get("languages") or [],
+                    "releaseGroup": f.get("releaseGroup") or "",
+                    "indexerFlags": f.get("indexerFlags") or 0,
+                    "downloadId": download_id,
+                }
+                for f in files
+            ],
+        }
+        r = await self._client.post(
+            f"{self.base_url}/api/v3/command", headers={"X-Api-Key": self.api_key}, json=payload
+        )
+        r.raise_for_status()
+        return r.json()
+
     async def close(self):
         await self._client.aclose()

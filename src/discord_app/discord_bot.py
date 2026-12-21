@@ -2,7 +2,7 @@ import asyncio
 import logging
 import discord
 from discord import app_commands
-from discord.ext import commands
+from discord.ext import commands, tasks
 from discord_app.config import Settings
 from discord_app.db import init_engine, make_session_factory, User
 from discord_app.services.radarr import RadarrClient, MovieResult
@@ -10,8 +10,9 @@ from discord_app.services.plex import PlexClient
 from discord_app.services.sonarr import SonarrClient, SeriesResult
 
 from discord_app.services.transmission import TransmissionClient
+from discord_app.replacer import Replacer
 from discord_app.ui import SafeView, report_error
-from discord_app.version_picker import VersionPickerView, quality_name, size_text
+from discord_app.version_picker import VersionPickerView, looks_like, quality_name, size_text
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ class SlavarrBot(commands.Bot):
             )
         self.engine = init_engine(settings.db_path)
         self.Session = make_session_factory(self.engine)
+        self.replacer = Replacer(self)
         self.discord_connected = False
         self.tree.error(self.on_command_failure)
 
@@ -64,7 +66,19 @@ class SlavarrBot(commands.Bot):
     async def on_disconnect(self):
         self.discord_connected = False
 
+    @tasks.loop(minutes=1)
+    async def replacement_loop(self):
+        try:
+            await self.replacer.tick()
+        except Exception:
+            log.exception("Replacement check failed")
+
+    @replacement_loop.before_loop
+    async def before_replacement_loop(self):
+        await self.wait_until_ready()
+
     async def setup_hook(self):
+        self.replacement_loop.start()
         # register slash commands globally
         await self.tree.sync()
         # Log invite URL
@@ -78,6 +92,7 @@ class SlavarrBot(commands.Bot):
 
     async def close(self):
         self.discord_connected = False
+        self.replacement_loop.cancel()
         for service in (self.radarr, self.sonarr, self.plex, self.transmission):
             if service:
                 await service.close()
@@ -459,7 +474,10 @@ class ContentCommands(commands.Cog):
             embed.add_field(name="Queue", value=qline, inline=False)
         if t_line:
             embed.add_field(name="Transmission", value=t_line, inline=False)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        if downloaded:
+            await interaction.followup.send(embed=embed, view=BadVersionView(self, movie), ephemeral=True)
+        else:
+            await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(
         name="series_status",
@@ -529,6 +547,7 @@ class ContentCommands(commands.Cog):
             embed.add_field(name="Queue", value=qline, inline=False)
         if t_line:
             embed.add_field(name="Transmission", value=t_line, inline=False)
+        embed.set_footer(text="Bad version? Use /series_versions to replace it.")
         await interaction.followup.send(embed=embed, ephemeral=True)
 
     @app_commands.command(
@@ -546,12 +565,34 @@ class ContentCommands(commands.Cog):
         if not movie:
             await interaction.followup.send("That movie isn't in Radarr yet. Add it with `/movie_add`.", ephemeral=True)
             return
-        title = f"**{movie.get('title')} ({movie.get('year')})**"
+        await self.show_movie_versions(interaction, movie)
+
+    async def show_movie_versions(self, interaction: discord.Interaction, movie: dict):
+        """Send the version picker for a movie. The interaction must be deferred."""
+        name = f"{movie.get('title')} ({movie.get('year')})"
+        title = f"**{name}**"
         current = movie.get("movieFile")
+        options = {}
         if current:
             title += f"\nYou have: {quality_name(current)}, {size_text(current.get('size'))}."
+
+            async def replace(i: discord.Interaction, release: dict):
+                await self.bot.replacer.start(
+                    service="radarr", item_id=movie["id"], title=name, files={movie["id"]: current["id"]},
+                    release=release, user_id=i.user.id,
+                )
+
+            options = {
+                "replace": replace,
+                "avoid": await self.bot.replacer.releases_to_avoid("radarr", movie["id"], None, {current["id"]}),
+            }
         releases = await self.bot.radarr.get_releases(movie["id"])
-        await self._send_versions(interaction, self.bot.radarr, releases, title, "movie_status")
+        if current:
+            # Files added before Radarr kept history can only be recognised by their size
+            for r in releases:
+                if r.get("title") and looks_like(r, current):
+                    options["avoid"].setdefault(r["title"], "This looks like the version you have now")
+        await self._send_versions(interaction, self.bot.radarr, releases, title, "movie_status", **options)
 
     @app_commands.command(
         name="series_versions", description="Compare available versions of a season or episode and pick one"
@@ -589,19 +630,63 @@ class ContentCommands(commands.Cog):
             await interaction.followup.send(f"**{series.get('title')}** has no such season or episode.", ephemeral=True)
             return
         if episode is None:
-            title = f"**{series.get('title')}**, season {season}"
+            name = f"{series.get('title')}, season {season}"
             releases = await sonarr.get_releases_for_season(series["id"], season)
         else:
-            title = f"**{series.get('title')}**, S{season:02d}E{episode:02d}"
+            name = f"{series.get('title')}, S{season:02d}E{episode:02d}"
             releases = await sonarr.get_releases_for_episode(episodes[0]["id"])
-        await self._send_versions(interaction, sonarr, releases, title, "series_status")
+        title = f"**{name}**"
+        files = {e["id"]: e.get("episodeFileId") or 0 for e in episodes}
+        have = {file_id for file_id in files.values() if file_id}
+        options = {}
+        if have:
+            title += f"\nYou have {sum(map(bool, files.values()))} of {len(files)} episode(s)."
 
-    async def _send_versions(self, interaction, service, releases, title, status_command):
-        view = VersionPickerView(service, releases, status_command)
+            async def replace(i: discord.Interaction, release: dict):
+                await self.bot.replacer.start(
+                    service="sonarr", item_id=series["id"], title=name, files=files,
+                    release=release, user_id=i.user.id, season=season,
+                )
+
+            options = {
+                "replace": replace,
+                "avoid": await self.bot.replacer.releases_to_avoid("sonarr", series["id"], season, have),
+            }
+        await self._send_versions(interaction, sonarr, releases, title, "series_status", **options)
+
+    @app_commands.command(name="replacements", description="Check on the versions you asked to replace")
+    async def replacements(self, interaction: discord.Interaction):
+        icons = {"active": "⏳", "done": "✅", "failed": "❌"}
+        lines = [
+            f"{icons.get(job.state, '•')} **{job.title}**: {job.detail or job.release_title}"[:180]
+            for job in self.bot.replacer.recent(interaction.user.id)
+        ]
+        await interaction.response.send_message(
+            "\n".join(lines) or "You haven't asked for any replacements.", ephemeral=True
+        )
+
+    async def _send_versions(self, interaction, service, releases, title, status_command, **options):
+        view = VersionPickerView(service, releases, status_command, **options)
         if not view.releases:
             await interaction.followup.send(f"{title}\nNo versions are available right now.", ephemeral=True)
             return
         await interaction.followup.send(f"{title}\n{view.summary()}", view=view, ephemeral=True)
+
+
+class BadVersionView(SafeView):
+    """Offers to replace a downloaded movie."""
+
+    def __init__(self, cog: ContentCommands, movie: dict, timeout: float | None = 300.0):
+        super().__init__(timeout=timeout)
+        self.cog = cog
+        self.movie = movie
+
+    @discord.ui.button(label="Bad version? Replace it", style=discord.ButtonStyle.secondary, emoji="👎")
+    async def replace(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        # Look it up again, in case the file changed since this message was sent
+        movie = await self.cog.bot.radarr.get_movie_by_id(self.movie["id"]) or self.movie
+        await self.cog.show_movie_versions(interaction, movie)
 
 
 class SeriesAddWizardView(SafeView):
