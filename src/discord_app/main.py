@@ -13,6 +13,7 @@ async def run():
     logging.getLogger(__name__).info("Starting with DB at %s", settings.db_path)
 
     bot = await create_bot(settings)
+    webhook.app.state.discord_connected = lambda: bot.discord_connected
 
     # Run FastAPI server and Discord bot concurrently
     config = uvicorn.Config(

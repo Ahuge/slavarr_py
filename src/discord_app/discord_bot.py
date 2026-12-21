@@ -13,6 +13,27 @@ from discord_app.services.transmission import TransmissionClient
 
 log = logging.getLogger(__name__)
 
+GENERIC_ERROR = "❌ Something went wrong talking to the media server. Please try again shortly."
+
+
+async def _report_error(interaction: discord.Interaction, message: str = GENERIC_ERROR):
+    """Tell the user something failed, whether or not we already responded."""
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send(message, ephemeral=True)
+        else:
+            await interaction.response.send_message(message, ephemeral=True)
+    except discord.HTTPException as e:
+        log.warning("Could not report an error to the user: %s", e)
+
+
+class SafeView(discord.ui.View):
+    """View that reports unexpected errors instead of leaving the user waiting."""
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item):
+        log.error("Error in %s", type(item).__name__, exc_info=error)
+        await _report_error(interaction)
+
 
 class SlavarrBot(commands.Bot):
     def __init__(self, settings: Settings, **kwargs):
@@ -45,6 +66,23 @@ class SlavarrBot(commands.Bot):
             )
         self.engine = init_engine(settings.db_path)
         self.Session = make_session_factory(self.engine)
+        self.discord_connected = False
+        self.tree.error(self.on_command_failure)
+
+    async def on_command_failure(
+        self, interaction: discord.Interaction, error: app_commands.AppCommandError
+    ):
+        log.error("Slash command failed", exc_info=error)
+        await _report_error(interaction)
+
+    async def on_ready(self):
+        self.discord_connected = True
+
+    async def on_resumed(self):
+        self.discord_connected = True
+
+    async def on_disconnect(self):
+        self.discord_connected = False
 
     async def setup_hook(self):
         # register slash commands globally
@@ -59,9 +97,10 @@ class SlavarrBot(commands.Bot):
         log.info("Invite the bot using: %s", invite)
 
     async def close(self):
-        if self.sonarr:
-            await self.sonarr.close()
-        await self.radarr.close()
+        self.discord_connected = False
+        for service in (self.radarr, self.sonarr, self.plex, self.transmission):
+            if service:
+                await service.close()
         await super().close()
 
 
@@ -100,7 +139,7 @@ class MovieSelect(discord.ui.Select):
         await view.add_selected(interaction, tmdb_id)
 
 
-class MovieSelectView(discord.ui.View):
+class MovieSelectView(SafeView):
     def __init__(
         self,
         results: list[MovieResult],
@@ -139,7 +178,7 @@ class ContentTypeSelect(discord.ui.Select):
     """Select content type: Regular or Family"""
     def __init__(self, kind: str):
         options = [
-            discord.SelectOption(label="Regular", value="regular", emoji="🎬"),
+            discord.SelectOption(label="Regular", value="regular", emoji="🎬", default=True),
             discord.SelectOption(label="Family", value="family", emoji="👶"),
         ]
         super().__init__(
@@ -160,7 +199,7 @@ class ContentTypeSelect(discord.ui.Select):
         )
 
 
-class MovieContentTypeView(discord.ui.View):
+class MovieContentTypeView(SafeView):
     def __init__(self, tmdb_id: int, profiles: list[dict], timeout: float | None = 120.0):
         super().__init__(timeout=timeout)
         self.tmdb_id = tmdb_id
@@ -169,7 +208,7 @@ class MovieContentTypeView(discord.ui.View):
         self.add_item(QualitySelect(profiles, kind="movie", payload={"tmdb_id": tmdb_id}))
 
 
-class SeriesContentTypeView(discord.ui.View):
+class SeriesContentTypeView(SafeView):
     def __init__(self, tvdb_id: int | None, tmdb_id: int | None, profiles: list[dict], timeout: float | None = 180.0):
         super().__init__(timeout=timeout)
         self.tvdb_id = tvdb_id
@@ -179,7 +218,7 @@ class SeriesContentTypeView(discord.ui.View):
         self.add_item(SeriesQualitySelect(profiles))
 
 
-class QualityOnlyMovieView(discord.ui.View):
+class QualityOnlyMovieView(SafeView):
     def __init__(self, tmdb_id: int, timeout: float | None = 120.0):
         super().__init__(timeout=timeout)
         self.tmdb_id = tmdb_id
@@ -235,7 +274,7 @@ class SeriesSelect(discord.ui.Select):
         )
 
 
-class SeriesSelectView(discord.ui.View):
+class SeriesSelectView(SafeView):
     def __init__(
         self,
         results: list[SeriesResult],
@@ -295,8 +334,8 @@ class ContentCommands(commands.Cog):
                         existing = await self.bot.radarr.get_existing_by_tmdb(r.tmdbId)
                         if existing:
                             already.add(r.tmdbId)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log.warning("Radarr existence check failed: %r", e)
                 # Plex check
                 if self.bot.plex and (r.tmdbId or r.imdbId):
                     try:
@@ -308,8 +347,8 @@ class ContentCommands(commands.Cog):
                         )
                         if in_plex and r.tmdbId:
                             plex_already.add(r.tmdbId)
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log.warning("Plex movie check failed: %s", type(e).__name__)
             # Pass union for label; keep sets separate for messaging if you want later
             union = already.union(plex_already)
             view = MovieSelectView(results, union)
@@ -351,8 +390,8 @@ class ContentCommands(commands.Cog):
                             already_tvdb.add(tvdb_id)
                         if tmdb_id:
                             already_tmdb.add(tmdb_id)
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.warning("Sonarr existence check failed: %r", e)
                 # Plex check
                 if self.bot.plex and (r.tvdbId or r.tmdbId):
                     try:
@@ -370,10 +409,8 @@ class ContentCommands(commands.Cog):
                                 plex_already_tvdb.add(r.tvdbId)
                             if r.tmdbId:
                                 plex_already_tmdb.add(r.tmdbId)
-                    except Exception:
-                        import traceback
-
-                        traceback.print_exc()
+                    except Exception as e:
+                        log.warning("Plex series check failed: %s", type(e).__name__)
             # merge sets for marking
             merged_tvdb = already_tvdb.intersection(plex_already_tvdb)
             merged_tmdb = already_tmdb.intersection(plex_already_tmdb)
@@ -416,8 +453,8 @@ class ContentCommands(commands.Cog):
                 t = await self.bot.transmission.get_by_hash(q["downloadId"])
                 if t:
                     t_line = f"{self.bot.transmission.human_status(t)} | {(t.get('percentDone',0.0)*100):.1f}% | {t.get('rateDownload',0)} B/s | eta {t.get('eta','?')}"
-            except Exception:
-                pass
+            except Exception as e:
+                log.warning("Transmission lookup failed: %r", e)
         color = 0x2ECC71 if downloaded else (0xF39C12 if q else 0x95A5A6)
         embed = discord.Embed(
             title=f"{movie.get('title')} ({movie.get('year')})", color=color
@@ -485,8 +522,8 @@ class ContentCommands(commands.Cog):
                     if t:
                         t_line = f"{self.bot.transmission.human_status(t)} | {(t.get('percentDone',0.0)*100):.1f}% | {t.get('rateDownload',0)} B/s | eta {t.get('eta','?')}"
                         break
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.warning("Transmission lookup failed: %r", e)
         pct = stats.get("percentOfEpisodes") or 0
         color = 0x2ECC71 if pct >= 99.9 else (0xF39C12 if q_for_series else 0x95A5A6)
         embed = discord.Embed(title=series.get("title"), color=color)
@@ -514,7 +551,7 @@ class ContentCommands(commands.Cog):
             embed.add_field(name="Transmission", value=t_line, inline=False)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
-class SeriesAddWizardView(discord.ui.View):
+class SeriesAddWizardView(SafeView):
     """
     Combined UI: choose content type + quality profile + one or more seasons, then confirm.
     If the series exists, we update monitored seasons and optionally profile;
@@ -534,7 +571,9 @@ class SeriesAddWizardView(discord.ui.View):
         self.content_type = "regular"  # default
         self.add_item(ContentTypeSelect("series"))
         self.add_item(SeriesQualitySelect(profiles))
-        self.add_item(SeasonMultiSelect(seasons_source, season_counts, is_new_series))
+        season_select = SeasonMultiSelect(seasons_source, season_counts, is_new_series)
+        self.shown_seasons = {int(o.value) for o in season_select.options if o.value.isdigit()}
+        self.add_item(season_select)
         self.add_item(ConfirmSeriesAddButton())
 
 class SeriesQualitySelect(discord.ui.Select):
@@ -569,7 +608,10 @@ class SeasonMultiSelect(discord.ui.Select):
                 label = f"Season {num}  {status}  ({have}/{total} eps)"
             opts.append(discord.SelectOption(label=label[:100], value=str(num)))
         placeholder = "Select one or more seasons…"
-        super().__init__(placeholder=placeholder, min_values=1 if opts else 0, max_values=min(25, len(opts) or 1), options=opts or [discord.SelectOption(label="No seasons", value="")])
+        if len(opts) > 25:  # Discord allows at most 25 options
+            opts = opts[-25:]
+            placeholder = "Select seasons (latest 25 shown)…"
+        super().__init__(placeholder=placeholder, min_values=1 if opts else 0, max_values=min(25, len(opts) or 1), options=opts or [discord.SelectOption(label="No seasons", value="none")])
     async def callback(self, interaction: discord.Interaction):
         view: SeriesAddWizardView = self.view  # type: ignore
         view.selected_seasons = set(int(v) for v in self.values if v.isdigit())
@@ -588,6 +630,9 @@ class ConfirmSeriesAddButton(discord.ui.Button):
         if not view.selected_quality_id:
             await interaction.followup.send("Please choose a quality profile first.", ephemeral=True)
             return
+        if view.seasons_source and not view.selected_seasons:
+            await interaction.followup.send("Please choose at least one season first.", ephemeral=True)
+            return
         # Build monitored seasons array
         seasons_override = bot.sonarr.build_monitored_seasons(view.seasons_source, view.selected_seasons)
         try:
@@ -598,15 +643,30 @@ class ConfirmSeriesAddButton(discord.ui.Button):
                     await interaction.followup.send("Could not load existing series.", ephemeral=True)
                     return
                 series["qualityProfileId"] = view.selected_quality_id
-                series["seasons"] = seasons_override
+                # Seasons that didn't fit in the menu keep their current setting
+                shown = view.shown_seasons
+                series["seasons"] = [
+                    new if new["seasonNumber"] in shown else old
+                    for old, new in zip(
+                        (s for s in view.seasons_source if s.get("seasonNumber") is not None),
+                        seasons_override,
+                    )
+                ]
                 await bot.sonarr.update_series(series)
                 # Trigger searches for each selected season
-                for sn in view.selected_seasons:
+                failed = []
+                for sn in sorted(view.selected_seasons):
                     try:
                         await bot.sonarr.season_search(view.existing_id, sn)
-                    except Exception:
-                        pass
-                await interaction.followup.send("✅ Series updated with selected seasons and profile.", ephemeral=True)
+                    except Exception as e:
+                        log.warning("Season search failed for series %s season %s: %r", view.existing_id, sn, e)
+                        failed.append(f"S{sn}")
+                message = "✅ Series updated with selected seasons and profile."
+                if failed:
+                    message = f"⚠️ Series updated, but the search could not be started for: {', '.join(failed)}."
+                if view.content_type == "family":
+                    message += "\nℹ️ This series is already in Sonarr, so its library folder was not changed."
+                await interaction.followup.send(message, ephemeral=True)
             else:
                 # New add with selected seasons monitored only
                 content_type = getattr(view, "content_type", "regular")
@@ -684,8 +744,8 @@ async def _render_movie_embed(bot: "SlavarrBot", movie_id: int) -> tuple[discord
                 t_rate = t.get("rateDownload",0)
                 t_eta = t.get("eta","?")
                 t_details = f"{bot.transmission.human_status(t)} • {t_pct:.1f}% • {t_rate} B/s • eta {t_eta}"
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning("Transmission lookup failed: %r", e)
     color = 0x2ecc71 if downloaded else (0xf39c12 if q else 0x95a5a6)
     emb = discord.Embed(title=title, color=color)
     poster = _first_poster(movie)
@@ -711,7 +771,6 @@ async def _render_series_embed(bot: "SlavarrBot", series_id: int) -> tuple[disco
     """Series-wide progress embed; done when nearly complete or no queue."""
     series = await bot.sonarr.get_series_by_id(series_id) if bot.sonarr else None
     if not series:
-        return "⚠️ Series not found in Sonarr.", True
         emb = discord.Embed(title="Series", description="⚠️ Series not found in Sonarr.", color=0xe74c3c)
         return emb, True
     stats = bot.sonarr.summarize_series_progress(series)
@@ -742,8 +801,8 @@ async def _render_series_embed(bot: "SlavarrBot", series_id: int) -> tuple[disco
                             t_eta = t.get("eta","?")
                             t_details = f"{bot.transmission.human_status(t)} • {t_pct:.1f}% • {t_rate} B/s • eta {t_eta}"
                             break
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log.warning("Transmission lookup failed: %r", e)
         emb.add_field(name="State", value="⬇️ Downloading", inline=True)
         if t_details:
             emb.add_field(name="Transmission", value=t_details, inline=False)
@@ -753,123 +812,118 @@ async def _render_series_embed(bot: "SlavarrBot", series_id: int) -> tuple[disco
     emb.add_field(name="State", value=("✅ Complete" if done else "🕘 Waiting / Idle"), inline=True)
     return emb, done
 
-class TrackMovieView(discord.ui.View):
-    def __init__(self, movie_id: int, timeout: float | None = 300.0):
+class TrackView(SafeView):
+    """Keeps one message updated with download progress."""
+
+    MAX_FAILURES = 5  # consecutive failed updates before giving up
+    status_command = ""
+
+    def __init__(self, timeout: float | None = 300.0):
         super().__init__(timeout=timeout)
-        self.movie_id = movie_id
         self._task: asyncio.Task | None = None
         self._stopped = False
         self._message_id: int | None = None
-        self.add_item(RefreshMovieButton())
+        self.add_item(RefreshButton())
         self.add_item(StopTrackingButton())
 
-    async def on_timeout(self) -> None:
-        try:
-            # When view times out, do nothing (components will disable automatically in Discord)
-            pass
-        except Exception:
-            pass
+    async def render(self, bot: "SlavarrBot") -> tuple[discord.Embed, bool]:
+        """Return (embed, done)."""
+        raise NotImplementedError
 
     async def start_auto_update(self, interaction: discord.Interaction, message: discord.Message,
-                                interval_sec: int = 10, max_iters: int = 30):
+                                interval_sec: float = 10, max_iters: int = 30):
         """Kick off a background loop editing the same ephemeral message."""
         self._message_id = message.id
         if self._task and not self._task.done():
             return
+        self._task = asyncio.create_task(self._auto_update(interaction, interval_sec, max_iters))
 
-        async def _loop():
-            it = 0
-            while it < max_iters and not self._stopped:
-                emb, done = await _render_movie_embed(interaction.client, self.movie_id)  # type: ignore
-                try:
-                    await interaction.followup.edit_message(self._message_id, embed=emb, view=self)
-                except Exception:
-                    # swallow edit errors (ephemeral lifecycle etc.)
+    async def _auto_update(self, interaction: discord.Interaction, interval_sec: float, max_iters: int):
+        failures = 0
+        for _ in range(max_iters):
+            if self._stopped:
+                return
+            try:
+                emb, done = await self.render(interaction.client)  # type: ignore
+                if self._stopped:
                     return
+                await interaction.followup.edit_message(self._message_id, embed=emb, view=self)
+            except discord.NotFound:
+                log.info("Tracking message is gone; stopping updates")
+                return
+            except Exception as e:
+                failures += 1
+                log.warning("Tracking update failed (%d/%d): %r", failures, self.MAX_FAILURES, e)
+                if failures >= self.MAX_FAILURES:
+                    await self._end(interaction, "⚠️ Live updates stopped because of repeated errors.")
+                    return
+            else:
+                failures = 0
                 if done:
                     return
-                it += 1
-                await asyncio.sleep(interval_sec)
+            await asyncio.sleep(interval_sec)
+        if not self._stopped:
+            await self._end(interaction, "⏸️ Live updates have ended.")
 
-        self._task = asyncio.create_task(_loop())
+    async def _end(self, interaction: discord.Interaction, reason: str):
+        """Tell the user that updates stopped, and how to check again."""
+        self._stopped = True
+        for item in self.children:
+            item.disabled = True  # type: ignore
+        try:
+            await interaction.followup.edit_message(
+                self._message_id, content=f"{reason} Use `/{self.status_command}` to check again.", view=self
+            )
+        except Exception as e:
+            log.warning("Could not announce the end of tracking: %r", e)
 
-class RefreshMovieButton(discord.ui.Button):
+
+class TrackMovieView(TrackView):
+    status_command = "movie_status"
+
+    def __init__(self, movie_id: int, timeout: float | None = 300.0):
+        super().__init__(timeout=timeout)
+        self.movie_id = movie_id
+
+    async def render(self, bot: "SlavarrBot") -> tuple[discord.Embed, bool]:
+        return await _render_movie_embed(bot, self.movie_id)
+
+
+class TrackSeriesView(TrackView):
+    status_command = "series_status"
+
+    def __init__(self, series_id: int, timeout: float | None = 300.0):
+        super().__init__(timeout=timeout)
+        self.series_id = series_id
+
+    async def render(self, bot: "SlavarrBot") -> tuple[discord.Embed, bool]:
+        return await _render_series_embed(bot, self.series_id)
+
+
+class RefreshButton(discord.ui.Button):
     def __init__(self):
         super().__init__(label="Refresh now", style=discord.ButtonStyle.primary)
+
     async def callback(self, interaction: discord.Interaction):
-        bot: SlavarrBot = interaction.client  # type: ignore
-        view: TrackMovieView = self.view  # type: ignore
-        await interaction.response.defer(thinking=True, ephemeral=True)
-        emb, done = await _render_movie_embed(bot, view.movie_id)
-        if view._message_id:
-            try:
-                await interaction.followup.edit_message(view._message_id, embed=emb, view=view)
-            except Exception:
-                pass
-        else:
-            await interaction.followup.send(embed=emb, ephemeral=True)
+        view: TrackView = self.view  # type: ignore
+        # No "thinking" message: the result replaces the tracked one
+        await interaction.response.defer()
+        emb, _ = await view.render(interaction.client)  # type: ignore
+        await interaction.edit_original_response(embed=emb, view=view)
+
 
 class StopTrackingButton(discord.ui.Button):
     def __init__(self):
         super().__init__(label="Stop tracking", style=discord.ButtonStyle.danger)
+
     async def callback(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
-        # Disable the view components
-        v: discord.ui.View = self.view  # type: ignore
-        # signal loop to stop
-        if hasattr(v, "_stopped"):
-            v._stopped = True  # type: ignore
-        for item in v.children:
-            item.disabled = True
-        await interaction.edit_original_response(view=v)
+        view: TrackView = self.view  # type: ignore
+        view._stopped = True
+        await interaction.response.defer()
+        for item in view.children:
+            item.disabled = True  # type: ignore
+        await interaction.edit_original_response(view=view)
         await interaction.followup.send("🛑 Tracking stopped.", ephemeral=True)
-
-class TrackSeriesView(discord.ui.View):
-    def __init__(self, series_id: int, timeout: float | None = 300.0):
-        super().__init__(timeout=timeout)
-        self.series_id = series_id
-        self._task: asyncio.Task | None = None
-        self._stopped = False
-        self._message_id: int | None = None
-        self.add_item(RefreshSeriesButton())
-        self.add_item(StopTrackingButton())
-
-    async def start_auto_update(self, interaction: discord.Interaction, message: discord.Message,
-                                interval_sec: int = 10, max_iters: int = 30):
-        self._message_id = message.id
-        if self._task and not self._task.done():
-            return
-
-        async def _loop():
-            it = 0
-            while it < max_iters and not self._stopped:
-                emb, done = await _render_series_embed(interaction.client, self.series_id)  # type: ignore
-                try:
-                    await interaction.followup.edit_message(self._message_id, embed=emb, view=self)
-                except Exception:
-                    return
-                if done:
-                    return
-                it += 1
-                await asyncio.sleep(interval_sec)
-
-        self._task = asyncio.create_task(_loop())
-
-class RefreshSeriesButton(discord.ui.Button):
-    def __init__(self):
-        super().__init__(label="Refresh now", style=discord.ButtonStyle.primary)
-    async def callback(self, interaction: discord.Interaction):
-        bot: SlavarrBot = interaction.client  # type: ignore
-        view: TrackSeriesView = self.view  # type: ignore
-        await interaction.response.defer(thinking=True, ephemeral=True)
-        emb, done = await _render_series_embed(bot, view.series_id)
-        if view._message_id:
-            try:
-                await interaction.followup.edit_message(view._message_id, embed=emb, view=view)
-            except Exception:
-                pass
-        else:
-            await interaction.followup.send(embed=emb, ephemeral=True)
 
 
 async def create_bot(settings: Settings) -> SlavarrBot:
@@ -879,7 +933,7 @@ async def create_bot(settings: Settings) -> SlavarrBot:
     return bot
 
 
-class QualityOnlySeriesView(discord.ui.View):
+class QualityOnlySeriesView(SafeView):
     def __init__(
         self, tvdb_id: int | None, tmdb_id: int | None, timeout: float | None = 120.0
     ):
@@ -997,7 +1051,8 @@ async def maybe_offer_release_picker_for_movie(
     bot: SlavarrBot = interaction.client
     try:
         releases = await bot.radarr.get_releases(movie_id)
-    except Exception:
+    except Exception as e:
+        log.warning("Release lookup failed: %r", e)
         releases = []
     matches = [
         r
@@ -1027,7 +1082,7 @@ async def maybe_offer_release_picker_for_movie(
                 ephemeral=True,
             )
         return
-    view = discord.ui.View(timeout=120)
+    view = SafeView(timeout=120)
     view.add_item(
         ReleaseSelect(kind="movie", options=top, payload={"movie_id": movie_id})
     )
@@ -1057,7 +1112,8 @@ async def maybe_offer_release_picker_for_series(
         return
     try:
         releases = await bot.sonarr.get_releases_for_episode(episode["id"])
-    except Exception:
+    except Exception as e:
+        log.warning("Release lookup failed: %r", e)
         releases = []
     matches = [
         r
@@ -1084,7 +1140,7 @@ async def maybe_offer_release_picker_for_series(
                 ephemeral=True,
             )
         return
-    view = discord.ui.View(timeout=120)
+    view = SafeView(timeout=120)
     # carry both series and episode ids, Sonarr grabs by guid/indexerId independent of episode param
     view.add_item(
         ReleaseSelect(
@@ -1108,8 +1164,9 @@ class ReleaseSelect(discord.ui.Select):
     def __init__(self, kind: str, options: list[dict], payload: dict):
         self.kind = kind  # "movie" | "series"
         self.payload = payload
+        self.releases = options[:25]
         select_opts: list[discord.SelectOption] = []
-        for r in options[:25]:
+        for i, r in enumerate(self.releases):
             qname = r.get("quality", {}).get("quality", {}).get("name", "?")
             indexer = r.get("indexer", "?")
             size = r.get("size", "")
@@ -1120,29 +1177,28 @@ class ReleaseSelect(discord.ui.Select):
             )
             age = r.get("age", "")
             label = f"{qname} • {indexer} • {size_gb}"
-            # value encodes guid|indexerId
-            val = f"{r.get('guid','')}|{r.get('indexerId',0)}"
-            if val.split("|")[0]:
-                select_opts.append(discord.SelectOption(label=label[:100], value=val))
+            # The value is a list position: guids can exceed Discord's 100 characters
+            if r.get("guid"):
+                select_opts.append(discord.SelectOption(label=label[:100], value=str(i)))
         placeholder = "Choose a release to grab…"
         super().__init__(
             placeholder=placeholder,
             min_values=1,
             max_values=1,
             options=select_opts
-            or [discord.SelectOption(label="No releases available", value="")],
+            or [discord.SelectOption(label="No releases available", value="none")],
         )
 
     async def callback(self, interaction: discord.Interaction):
         assert isinstance(interaction.client, SlavarrBot)
         bot: SlavarrBot = interaction.client
-        if not self.values or not self.values[0]:
+        if not self.values or self.values[0] == "none":
             await interaction.response.send_message(
                 "No releases to choose from.", ephemeral=True
             )
             return
-        guid, idx = self.values[0].split("|", 1)
-        indexer_id = int(idx)
+        release = self.releases[int(self.values[0])]
+        guid, indexer_id = release["guid"], int(release.get("indexerId") or 0)
         await interaction.response.defer(thinking=True, ephemeral=True)
         try:
             if self.kind == "movie":
