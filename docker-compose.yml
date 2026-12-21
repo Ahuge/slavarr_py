@@ -1,6 +1,6 @@
 services:
   slavarr:
-    image: ghcr.io/ahuge/slavarr_py:6c48e6a0a00bddd6f4277dc4fddcb3c541bf34df
+    image: ghcr.io/ahuge/slavarr_py:657790464ae8a1d92d460f668b76de7a87a6e983
     env_file:
       - /share/CACHEDEV1_DATA/PlexRoot/ContainerConfig/slavarr/.env
     network_mode: host
