@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 import discord_app.discord_bot as b
+from discord_app.ui import GENERIC_ERROR
 from discord_app.services.radarr import MovieResult, RadarrClient
 from discord_app.services.sonarr import SonarrClient
 
@@ -136,19 +137,18 @@ class TestAddSeries:
         bot.sonarr.update_series.assert_not_called()
 
     async def test_update_existing(self, bot, interaction):
-        bot.sonarr.get_series_by_id.return_value = {"id": 7}
+        bot.sonarr.get_series_by_id.return_value = {"id": 7, "seasons": SEASONS}
         await self.fill(self.wizard(existing_id=7), interaction, "family", ("1", "2"))
         assert bot.sonarr.season_search.await_count == 2
         assert "✅ Series updated" in sent(interaction)
         assert "folder was not changed" in sent(interaction)
 
-    async def test_update_keeps_seasons_the_menu_cannot_show(self, bot, interaction):
-        bot.sonarr.get_series_by_id.return_value = {"id": 7}
-        seasons = [{"seasonNumber": n, "monitored": True} for n in range(1, 31)]
+    async def test_update_leaves_other_seasons_alone(self, bot, interaction):
+        seasons = [{"seasonNumber": n, "monitored": n < 30} for n in range(1, 32)]
+        bot.sonarr.get_series_by_id.return_value = {"id": 7, "seasons": seasons}
         await self.fill(self.wizard(existing_id=7, seasons=seasons), interaction, seasons=("30",))
         updated = bot.sonarr.update_series.call_args.args[0]["seasons"]
-        monitored = [s["seasonNumber"] for s in updated if s["monitored"]]
-        assert monitored == [1, 2, 3, 4, 5, 30]
+        assert [s["seasonNumber"] for s in updated if s["monitored"]] == list(range(1, 31))
 
     async def test_failed_season_search_is_reported(self, bot, interaction):
         bot.sonarr.get_series_by_id.return_value = {"id": 7}
@@ -175,33 +175,13 @@ class TestReleasePicker:
             "quality": {"quality": {"name": quality}},
         }
 
-    async def test_long_guid_fits_and_is_grabbed(self, bot, interaction):
-        releases = [self.release(1), self.release(2)]
-        select = b.ReleaseSelect("movie", releases, {"movie_id": 1})
-        view = b.SafeView()
-        view.add_item(select)
-        assert_discord_accepts(view)
-        await choose(select, interaction, select.options[1].value)
-        bot.radarr.post_release.assert_awaited_once_with(releases[1]["guid"], 2)
-
-    async def test_failed_grab_starts_a_search(self, bot, interaction):
-        bot.sonarr.post_release.side_effect = http_error()
-        select = b.ReleaseSelect("series", [self.release(1)], {"series_id": 5})
-        await choose(select, interaction, "0")
-        bot.sonarr.trigger_series_search.assert_awaited_once_with(5)
-
-    async def test_empty_picker(self, interaction):
-        select = b.ReleaseSelect("movie", [], {})
-        await choose(select, interaction, select.options[0].value)
-        interaction.response.send_message.assert_awaited_once()
-
     async def test_offered_only_without_a_match(self, bot, interaction):
         bot.radarr.get_releases.return_value = [self.release(1, "HD-1080p")]
         await b.maybe_offer_release_picker_for_movie(interaction, 1, "HD-1080p")
         assert "match your profile" in sent(interaction)
         bot.radarr.get_releases.return_value = [self.release(1)]
         await b.maybe_offer_release_picker_for_movie(interaction, 1, "HD-1080p")
-        assert "Pick an available release" in sent(interaction)
+        assert isinstance(interaction.followup.send.call_args.kwargs["view"], b.VersionPickerView)
 
     async def test_lookup_failure_falls_back_to_search(self, bot, interaction):
         bot.radarr.get_releases.side_effect = http_error()
@@ -213,7 +193,7 @@ class TestReleasePicker:
         assert "No missing aired episodes" in sent(interaction)
         bot.sonarr.get_releases_for_episode.return_value = [self.release(1)]
         await b.maybe_offer_release_picker_for_series(interaction, 1, {"id": 3}, "HD-1080p")
-        assert "Pick an available release" in sent(interaction)
+        assert isinstance(interaction.followup.send.call_args.kwargs["view"], b.VersionPickerView)
 
 
 class TestEmbeds:
@@ -299,13 +279,13 @@ class TestErrorsReachTheUser:
         interaction.response.is_done = MagicMock(return_value=responded)
         await b.SafeView().on_error(interaction, http_error(), MagicMock())
         target = interaction.followup.send if responded else interaction.response.send_message
-        target.assert_awaited_once_with(b.GENERIC_ERROR, ephemeral=True)
+        target.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
     async def test_command_errors(self, bot, interaction):
         assert bot.tree.on_error == bot.on_command_failure
         interaction.response.is_done = MagicMock(return_value=True)
         await bot.tree.on_error(interaction, discord.app_commands.AppCommandError("x"))
-        interaction.followup.send.assert_awaited_once_with(b.GENERIC_ERROR, ephemeral=True)
+        interaction.followup.send.assert_awaited_once_with(GENERIC_ERROR, ephemeral=True)
 
     def test_every_view_is_safe(self):
         views = [v for v in vars(b).values() if isinstance(v, type) and issubclass(v, discord.ui.View)]

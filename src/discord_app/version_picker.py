@@ -1,0 +1,195 @@
+"""Browse the available versions (releases) of a movie or show, and grab one."""
+import logging
+import math
+
+import discord
+
+from discord_app.ui import SafeView
+
+log = logging.getLogger(__name__)
+
+PAGE_SIZE = 25  # Discord's limit for one menu
+
+# Radarr/Sonarr reject every version once a file exists. These say nothing about the
+# version itself, so they are kept apart from real concerns such as having no seeders.
+EXISTING_FILE_PREFIXES = ("existing file", "not an upgrade for existing")
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def quality_name(item: dict) -> str:
+    return ((item.get("quality") or {}).get("quality") or {}).get("name") or "Unknown quality"
+
+
+def size_text(size) -> str:
+    return f"{size / 1_000_000_000:.1f} GB" if isinstance(size, (int, float)) and size > 0 else "size unknown"
+
+
+def concerns(release: dict) -> list[str]:
+    """Reasons to be wary of this version, ignoring that a file already exists."""
+    return [
+        str(r) for r in release.get("rejections") or []
+        if not str(r).lower().startswith(EXISTING_FILE_PREFIXES)
+    ]
+
+
+def replaces_file(release: dict) -> bool:
+    return any(
+        str(r).lower().startswith(EXISTING_FILE_PREFIXES) for r in release.get("rejections") or []
+    )
+
+
+def episode_text(release: dict) -> str | None:
+    """What a show's release covers; None for movies."""
+    if release.get("fullSeason"):
+        return f"Season {release.get('seasonNumber')} (full)"
+    episodes = release.get("episodeNumbers")
+    if episodes:
+        return f"S{release.get('seasonNumber') or 0:02d}" + "".join(f"E{e:02d}" for e in episodes)
+    return None
+
+
+def option_label(release: dict) -> str:
+    parts = [episode_text(release), quality_name(release), size_text(release.get("size"))]
+    if release.get("seeders") is not None:
+        parts.append(f"{release['seeders']} seeders")
+    return _clip(" • ".join(p for p in parts if p), 100)
+
+
+def sort_releases(releases: list[dict]) -> list[dict]:
+    """Versions without concerns first, then season packs; otherwise keep the server's ranking."""
+    return sorted(
+        (r for r in releases if r.get("guid")),
+        key=lambda r: (bool(concerns(r)), not r.get("fullSeason")),
+    )
+
+
+def release_embed(release: dict) -> discord.Embed:
+    problems = concerns(release)
+    embed = discord.Embed(
+        title=_clip(release.get("title") or "Unnamed release", 256),
+        color=0xF39C12 if problems else 0x2ECC71,
+    )
+    covers = episode_text(release)
+    if covers:
+        embed.add_field(name="Covers", value=covers)
+    embed.add_field(name="Quality", value=quality_name(release))
+    embed.add_field(name="Size", value=size_text(release.get("size")))
+    if release.get("seeders") is not None:
+        embed.add_field(name="Seeders / leechers", value=f"{release['seeders']} / {release.get('leechers') or 0}")
+    languages = ", ".join(lang.get("name", "?") for lang in release.get("languages") or [])
+    embed.add_field(name="Language", value=_clip(languages or "Unknown", 1024))
+    if release.get("age") is not None:
+        embed.add_field(name="Age", value=f"{release['age']} days")
+    embed.add_field(name="Source", value=_clip(release.get("indexer") or "Unknown", 1024))
+    formats = ", ".join(f.get("name", "?") for f in release.get("customFormats") or [])
+    if formats:
+        embed.add_field(name="Tags", value=_clip(formats, 1024))
+    if problems:
+        embed.add_field(
+            name="⚠️ Possible problems", value=_clip("\n".join(f"• {p}" for p in problems), 1024), inline=False
+        )
+    if replaces_file(release):
+        embed.add_field(
+            name="ℹ️ You already have a copy",
+            value="Your current file stays until this one is imported. If this version ranks the same or "
+            "lower, it may download without replacing it.",
+            inline=False,
+        )
+    return embed
+
+
+class VersionPickerView(SafeView):
+    """Pick a version to see its details, then confirm with the Grab button."""
+
+    def __init__(self, service, releases: list[dict], status_command: str, timeout: float | None = 600.0):
+        super().__init__(timeout=timeout)
+        self.service = service  # RadarrClient or SonarrClient
+        self.releases = sort_releases(releases)
+        self.status_command = status_command
+        self.selected: int | None = None
+        self.page = 0
+        self.rebuild()
+
+    @property
+    def pages(self) -> int:
+        return max(1, math.ceil(len(self.releases) / PAGE_SIZE))
+
+    def summary(self) -> str:
+        good = sum(not concerns(r) for r in self.releases)
+        text = f"Found **{len(self.releases)}** versions, **{good}** without known problems."
+        if self.pages > 1:
+            text += f" Page {self.page + 1} of {self.pages}."
+        return text + " Pick one to see its details."
+
+    def rebuild(self):
+        self.clear_items()
+        self.add_item(VersionSelect(self))
+        if self.pages > 1:
+            self.add_item(PageButton("◀ Previous", -1, disabled=self.page == 0))
+            self.add_item(PageButton("Next ▶", 1, disabled=self.page >= self.pages - 1))
+        self.add_item(GrabButton(disabled=self.selected is None))
+
+
+class VersionSelect(discord.ui.Select):
+    def __init__(self, picker: VersionPickerView):
+        start = picker.page * PAGE_SIZE
+        options = [
+            discord.SelectOption(
+                label=option_label(r),
+                description=_clip(r.get("title") or "Unnamed release", 100),
+                value=str(i),
+                emoji="⚠️" if concerns(r) else "✅",
+                default=i == picker.selected,
+            )
+            for i, r in enumerate(picker.releases[start:start + PAGE_SIZE], start)
+        ]
+        super().__init__(placeholder="Choose a version…", options=options)
+
+    async def callback(self, interaction: discord.Interaction):
+        view: VersionPickerView = self.view  # type: ignore
+        view.selected = int(self.values[0])
+        view.rebuild()
+        await interaction.response.edit_message(
+            content=view.summary(), embed=release_embed(view.releases[view.selected]), view=view
+        )
+
+
+class PageButton(discord.ui.Button):
+    def __init__(self, label: str, step: int, disabled: bool):
+        super().__init__(label=label, style=discord.ButtonStyle.secondary, disabled=disabled)
+        self.step = step
+
+    async def callback(self, interaction: discord.Interaction):
+        view: VersionPickerView = self.view  # type: ignore
+        view.page = min(max(view.page + self.step, 0), view.pages - 1)
+        view.selected = None  # never leave Grab armed for something off screen
+        view.rebuild()
+        await interaction.response.edit_message(content=view.summary(), embed=None, view=view)
+
+
+class GrabButton(discord.ui.Button):
+    def __init__(self, disabled: bool):
+        super().__init__(label="Grab this version", style=discord.ButtonStyle.success, disabled=disabled)
+
+    async def callback(self, interaction: discord.Interaction):
+        view: VersionPickerView = self.view  # type: ignore
+        release = view.releases[view.selected]
+        # Remove the controls first, so a double click can't grab twice
+        await interaction.response.edit_message(content="⏳ Sending to the download client…", view=None)
+        try:
+            await view.service.post_release(release["guid"], int(release.get("indexerId") or 0))
+        except Exception as e:
+            log.warning("Grab failed: %r", e)
+            await interaction.edit_original_response(
+                content="❌ Couldn't grab that version. Pick another, or search again if this list is old.",
+                view=view,
+            )
+            return
+        log.info("%s grabbed %s", interaction.user, release.get("title"))
+        view.stop()
+        await interaction.edit_original_response(
+            content=f"✅ Download started. Use `/{view.status_command}` to follow it."
+        )

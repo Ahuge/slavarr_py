@@ -1,0 +1,209 @@
+"""Tests for browsing and grabbing versions."""
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+import discord_app.discord_bot as b
+import discord_app.version_picker as vp
+from discord_app.services.radarr import MovieResult, RadarrClient
+from discord_app.services.sonarr import SeriesResult, SonarrClient
+
+HAVE_FILE = "Existing file meets cutoff: Bluray-1080p"
+
+
+def release(n=1, **extra):
+    return {
+        "guid": f"https://indexer.example/{n}/" + "x" * 200,
+        "indexerId": n,
+        "indexer": "Example",
+        "title": f"Movie.2024.Release.{n}",
+        "size": 4_200_000_000,
+        "quality": {"quality": {"name": "WEBDL-1080p"}},
+        "languages": [{"id": 1, "name": "English"}],
+        "seeders": 35,
+        "leechers": 2,
+        "age": 12,
+        "rejections": [],
+        **extra,
+    }
+
+
+def fields(embed):
+    return {f.name: f.value for f in embed.fields}
+
+
+@pytest.fixture
+def interaction():
+    i = MagicMock()
+    i.response.defer = AsyncMock()
+    i.response.send_message = AsyncMock()
+    i.response.edit_message = AsyncMock()
+    i.followup.send = AsyncMock(return_value=SimpleNamespace(id=1))
+    i.edit_original_response = AsyncMock()
+    return i
+
+
+def child(view, cls, label=None):
+    return next(c for c in view.children if isinstance(c, cls) and label in (None, getattr(c, "label", None)))
+
+
+async def select(view, interaction, value):
+    item = child(view, vp.VersionSelect)
+    with patch.object(vp.VersionSelect, "values", [value]):
+        await item.callback(interaction)
+
+
+class TestDetails:
+    def test_existing_file_is_not_a_concern(self):
+        r = release(rejections=[HAVE_FILE, "Not enough seeders: 0. Minimum seeders: 1"])
+        assert vp.concerns(r) == ["Not enough seeders: 0. Minimum seeders: 1"]
+        assert vp.replaces_file(r)
+        assert not vp.replaces_file(release())
+
+    def test_sorting(self):
+        bad = release(1, rejections=["No seeders"])
+        single, pack = release(2, rejections=[HAVE_FILE]), release(3, fullSeason=True)
+        assert vp.sort_releases([bad, single, {"title": "no guid"}, pack]) == [pack, single, bad]
+
+    def test_label(self):
+        assert vp.option_label(release()) == "WEBDL-1080p • 4.2 GB • 35 seeders"
+        assert vp.option_label(release(seasonNumber=1, episodeNumbers=[3, 4])).startswith("S01E03E04 • ")
+        assert vp.option_label(release(seasonNumber=2, fullSeason=True)).startswith("Season 2 (full) • ")
+
+    def test_embed(self):
+        f = fields(vp.release_embed(release(rejections=[HAVE_FILE, "Bad thing"], customFormats=[{"name": "HDR"}])))
+        assert f["Quality"] == "WEBDL-1080p"
+        assert f["Seeders / leechers"] == "35 / 2"
+        assert f["Language"] == "English"
+        assert f["Tags"] == "HDR"
+        assert "Bad thing" in f["⚠️ Possible problems"]
+        assert "ℹ️ You already have a copy" in f
+
+    def test_sparse_and_oversized_data(self):
+        vp.release_embed({"guid": "x"})
+        embed = vp.release_embed(release(title="t" * 500, rejections=["r" * 900, "s" * 900]))
+        assert len(embed.title) <= 256
+        assert all(len(v) <= 1024 for v in fields(embed).values())
+
+
+class TestPicker:
+    def picker(self, count=2):
+        return vp.VersionPickerView(AsyncMock(), [release(n) for n in range(count)], "movie_status")
+
+    @pytest.mark.parametrize("count,pages", [(1, 1), (25, 1), (26, 2), (100, 4)])
+    async def test_fits_discord_limits(self, count, pages):
+        view = self.picker(count)
+        assert view.pages == pages
+        for view.page in range(pages):
+            view.rebuild()
+            options = child(view, vp.VersionSelect).options
+            assert 1 <= len(options) <= 25
+            for o in options:
+                assert len(o.value) <= 100 and len(o.label) <= 100 and len(o.description) <= 100
+
+    async def test_select_then_grab(self, interaction):
+        view = self.picker()
+        assert child(view, vp.GrabButton).disabled
+        await select(view, interaction, "1")
+        assert "Release.1" in interaction.response.edit_message.call_args.kwargs["embed"].title
+        view.service.post_release.assert_not_called()
+        await child(view, vp.GrabButton).callback(interaction)
+        view.service.post_release.assert_awaited_once_with(release(1)["guid"], 1)
+        assert interaction.response.edit_message.call_args.kwargs["view"] is None
+        assert "/movie_status" in interaction.edit_original_response.call_args.kwargs["content"]
+
+    async def test_failed_grab_can_be_retried(self, interaction):
+        view = self.picker()
+        view.service.post_release.side_effect = httpx.ConnectError("down")
+        await select(view, interaction, "0")
+        await child(view, vp.GrabButton).callback(interaction)
+        kwargs = interaction.edit_original_response.call_args.kwargs
+        assert "Couldn't grab" in kwargs["content"] and kwargs["view"] is view
+
+    async def test_changing_page_clears_the_selection(self, interaction):
+        view = self.picker(30)
+        await select(view, interaction, "0")
+        await child(view, vp.PageButton, "Next ▶").callback(interaction)
+        assert (view.page, view.selected) == (1, None)
+        assert child(view, vp.GrabButton).disabled
+        assert child(view, vp.VersionSelect).options[0].value == "25"
+        await child(view, vp.PageButton, "◀ Previous").callback(interaction)
+        assert view.page == 0
+
+
+class TestCommands:
+    @pytest.fixture
+    def cog(self):
+        bot = MagicMock(radarr=AsyncMock(spec=RadarrClient), sonarr=AsyncMock(spec=SonarrClient))
+        bot.sonarr.search_series.return_value = [SeriesResult(title="S", tvdbId=5)]
+        bot.sonarr.get_series_by_tvdb_or_tmdb.return_value = {"id": 8, "title": "Show"}
+        bot.sonarr.get_episode_list.return_value = [
+            {"id": 80, "seasonNumber": 1, "episodeNumber": 1},
+            {"id": 81, "seasonNumber": 1, "episodeNumber": 2},
+        ]
+        return b.ContentCommands(bot)
+
+    async def movie(self, cog, interaction):
+        await b.ContentCommands.movie_versions.callback(cog, interaction, "m")
+        return interaction.followup.send.call_args
+
+    async def series(self, cog, interaction, *args):
+        await b.ContentCommands.series_versions.callback(cog, interaction, "s", *args)
+        return interaction.followup.send.call_args
+
+    async def test_movie_finds_the_one_in_the_library(self, cog, interaction):
+        radarr = cog.bot.radarr
+        radarr.search_movies.return_value = [MovieResult(title="A", tmdbId=1), MovieResult(title="B", tmdbId=2)]
+        radarr.get_movie_by_tmdb.side_effect = [
+            None,
+            {"id": 7, "title": "B", "year": 2024, "movieFile": {"size": 2e9, "quality": {"quality": {"name": "DVD"}}}},
+        ]
+        radarr.get_releases.return_value = [release()]
+        call = await self.movie(cog, interaction)
+        radarr.get_releases.assert_awaited_once_with(7)
+        assert "You have: DVD, 2.0 GB" in call.args[0]
+        assert call.kwargs["view"].service is radarr
+
+    async def test_movie_not_added_or_no_versions(self, cog, interaction):
+        radarr = cog.bot.radarr
+        radarr.search_movies.return_value = [MovieResult(title="A", tmdbId=1)]
+        radarr.get_movie_by_tmdb.return_value = None
+        assert "/movie_add" in (await self.movie(cog, interaction)).args[0]
+        radarr.get_movie_by_tmdb.return_value = {"id": 7, "title": "A", "year": 2024}
+        radarr.get_releases.return_value = []
+        assert "No versions" in (await self.movie(cog, interaction)).args[0]
+
+    async def test_series_season_and_episode(self, cog, interaction):
+        sonarr = cog.bot.sonarr
+        sonarr.get_releases_for_season.return_value = [release()]
+        sonarr.get_releases_for_episode.return_value = [release()]
+        assert "season 1" in (await self.series(cog, interaction, 1)).args[0]
+        sonarr.get_releases_for_season.assert_awaited_once_with(8, 1)
+        assert "S01E02" in (await self.series(cog, interaction, 1, 2)).args[0]
+        sonarr.get_releases_for_episode.assert_awaited_once_with(81)
+
+    async def test_series_errors(self, cog, interaction):
+        assert "no such season" in (await self.series(cog, interaction, 9)).args[0]
+        cog.bot.sonarr.get_series_by_tvdb_or_tmdb.return_value = None
+        assert "/series_add" in (await self.series(cog, interaction, 1)).args[0]
+        cog.bot.sonarr = None
+        await self.series(cog, interaction, 1)
+        interaction.response.send_message.assert_awaited_once()
+
+
+async def test_sonarr_release_searches():
+    seen = []
+
+    def handler(request):
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json=[{"guid": "g"}])
+
+    client = SonarrClient("http://host", "key")
+    await client.close()
+    client._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    assert await client.get_releases_for_season(8, 1) == [{"guid": "g"}]
+    await client.get_releases_for_episode(81)
+    assert seen == [{"seriesId": "8", "seasonNumber": "1"}, {"episodeId": "81"}]
+    await client.close()

@@ -10,30 +10,10 @@ from discord_app.services.plex import PlexClient
 from discord_app.services.sonarr import SonarrClient, SeriesResult
 
 from discord_app.services.transmission import TransmissionClient
+from discord_app.ui import SafeView, report_error
+from discord_app.version_picker import VersionPickerView, quality_name, size_text
 
 log = logging.getLogger(__name__)
-
-GENERIC_ERROR = "❌ Something went wrong talking to the media server. Please try again shortly."
-
-
-async def _report_error(interaction: discord.Interaction, message: str = GENERIC_ERROR):
-    """Tell the user something failed, whether or not we already responded."""
-    try:
-        if interaction.response.is_done():
-            await interaction.followup.send(message, ephemeral=True)
-        else:
-            await interaction.response.send_message(message, ephemeral=True)
-    except discord.HTTPException as e:
-        log.warning("Could not report an error to the user: %s", e)
-
-
-class SafeView(discord.ui.View):
-    """View that reports unexpected errors instead of leaving the user waiting."""
-
-    async def on_error(self, interaction: discord.Interaction, error: Exception, item):
-        log.error("Error in %s", type(item).__name__, exc_info=error)
-        await _report_error(interaction)
-
 
 class SlavarrBot(commands.Bot):
     def __init__(self, settings: Settings, **kwargs):
@@ -73,7 +53,7 @@ class SlavarrBot(commands.Bot):
         self, interaction: discord.Interaction, error: app_commands.AppCommandError
     ):
         log.error("Slash command failed", exc_info=error)
-        await _report_error(interaction)
+        await report_error(interaction)
 
     async def on_ready(self):
         self.discord_connected = True
@@ -551,6 +531,79 @@ class ContentCommands(commands.Cog):
             embed.add_field(name="Transmission", value=t_line, inline=False)
         await interaction.followup.send(embed=embed, ephemeral=True)
 
+    @app_commands.command(
+        name="movie_versions", description="Compare available versions of a movie and pick one to download"
+    )
+    @app_commands.describe(query="Movie title (must already be added)")
+    async def movie_versions(self, interaction: discord.Interaction, query: str):
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        movie = None
+        for result in (await self.bot.radarr.search_movies(query))[:5]:
+            if result.tmdbId:
+                movie = await self.bot.radarr.get_movie_by_tmdb(result.tmdbId)
+            if movie:
+                break
+        if not movie:
+            await interaction.followup.send("That movie isn't in Radarr yet. Add it with `/movie_add`.", ephemeral=True)
+            return
+        title = f"**{movie.get('title')} ({movie.get('year')})**"
+        current = movie.get("movieFile")
+        if current:
+            title += f"\nYou have: {quality_name(current)}, {size_text(current.get('size'))}."
+        releases = await self.bot.radarr.get_releases(movie["id"])
+        await self._send_versions(interaction, self.bot.radarr, releases, title, "movie_status")
+
+    @app_commands.command(
+        name="series_versions", description="Compare available versions of a season or episode and pick one"
+    )
+    @app_commands.describe(
+        query="Series title (must already be added)",
+        season="Season number (0 for specials)",
+        episode="Episode number (leave empty for the whole season)",
+    )
+    async def series_versions(
+        self,
+        interaction: discord.Interaction,
+        query: str,
+        season: app_commands.Range[int, 0],
+        episode: app_commands.Range[int, 1] | None = None,
+    ):
+        if not self.bot.sonarr:
+            await interaction.response.send_message("Sonarr is not configured.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        sonarr = self.bot.sonarr
+        series = None
+        for result in (await sonarr.search_series(query))[:5]:
+            series = await sonarr.get_series_by_tvdb_or_tmdb(result.tvdbId, result.tmdbId)
+            if series:
+                break
+        if not series:
+            await interaction.followup.send("That show isn't in Sonarr yet. Add it with `/series_add`.", ephemeral=True)
+            return
+        episodes = [
+            e for e in await sonarr.get_episode_list(series["id"])
+            if e.get("seasonNumber") == season and episode in (None, e.get("episodeNumber"))
+        ]
+        if not episodes:
+            await interaction.followup.send(f"**{series.get('title')}** has no such season or episode.", ephemeral=True)
+            return
+        if episode is None:
+            title = f"**{series.get('title')}**, season {season}"
+            releases = await sonarr.get_releases_for_season(series["id"], season)
+        else:
+            title = f"**{series.get('title')}**, S{season:02d}E{episode:02d}"
+            releases = await sonarr.get_releases_for_episode(episodes[0]["id"])
+        await self._send_versions(interaction, sonarr, releases, title, "series_status")
+
+    async def _send_versions(self, interaction, service, releases, title, status_command):
+        view = VersionPickerView(service, releases, status_command)
+        if not view.releases:
+            await interaction.followup.send(f"{title}\nNo versions are available right now.", ephemeral=True)
+            return
+        await interaction.followup.send(f"{title}\n{view.summary()}", view=view, ephemeral=True)
+
+
 class SeriesAddWizardView(SafeView):
     """
     Combined UI: choose content type + quality profile + one or more seasons, then confirm.
@@ -571,9 +624,7 @@ class SeriesAddWizardView(SafeView):
         self.content_type = "regular"  # default
         self.add_item(ContentTypeSelect("series"))
         self.add_item(SeriesQualitySelect(profiles))
-        season_select = SeasonMultiSelect(seasons_source, season_counts, is_new_series)
-        self.shown_seasons = {int(o.value) for o in season_select.options if o.value.isdigit()}
-        self.add_item(season_select)
+        self.add_item(SeasonMultiSelect(seasons_source, season_counts, is_new_series))
         self.add_item(ConfirmSeriesAddButton())
 
 class SeriesQualitySelect(discord.ui.Select):
@@ -633,8 +684,6 @@ class ConfirmSeriesAddButton(discord.ui.Button):
         if view.seasons_source and not view.selected_seasons:
             await interaction.followup.send("Please choose at least one season first.", ephemeral=True)
             return
-        # Build monitored seasons array
-        seasons_override = bot.sonarr.build_monitored_seasons(view.seasons_source, view.selected_seasons)
         try:
             if view.existing_id:
                 # Update existing: set quality + monitored flags, then search selected seasons
@@ -643,14 +692,10 @@ class ConfirmSeriesAddButton(discord.ui.Button):
                     await interaction.followup.send("Could not load existing series.", ephemeral=True)
                     return
                 series["qualityProfileId"] = view.selected_quality_id
-                # Seasons that didn't fit in the menu keep their current setting
-                shown = view.shown_seasons
+                # Only switch the chosen seasons on; leave the others as they are
                 series["seasons"] = [
-                    new if new["seasonNumber"] in shown else old
-                    for old, new in zip(
-                        (s for s in view.seasons_source if s.get("seasonNumber") is not None),
-                        seasons_override,
-                    )
+                    {**s, "monitored": True} if s.get("seasonNumber") in view.selected_seasons else s
+                    for s in series.get("seasons") or []
                 ]
                 await bot.sonarr.update_series(series)
                 # Trigger searches for each selected season
@@ -661,7 +706,7 @@ class ConfirmSeriesAddButton(discord.ui.Button):
                     except Exception as e:
                         log.warning("Season search failed for series %s season %s: %r", view.existing_id, sn, e)
                         failed.append(f"S{sn}")
-                message = "✅ Series updated with selected seasons and profile."
+                message = "✅ Series updated with selected seasons and profile. Other seasons were left as they were."
                 if failed:
                     message = f"⚠️ Series updated, but the search could not be started for: {', '.join(failed)}."
                 if view.content_type == "family":
@@ -669,6 +714,7 @@ class ConfirmSeriesAddButton(discord.ui.Button):
                 await interaction.followup.send(message, ephemeral=True)
             else:
                 # New add with selected seasons monitored only
+                seasons_override = bot.sonarr.build_monitored_seasons(view.seasons_source, view.selected_seasons)
                 content_type = getattr(view, "content_type", "regular")
                 root_folder = (
                     bot.settings.sonarr_root_folder_family if content_type == "family"
@@ -1067,8 +1113,7 @@ async def maybe_offer_release_picker_for_movie(
         )
         return
     # Offer picker of available releases
-    top = releases[:25]
-    if not top:
+    if not releases:
         # trigger search to refresh
         try:
             await bot.radarr.trigger_movie_search(movie_id)
@@ -1082,12 +1127,9 @@ async def maybe_offer_release_picker_for_movie(
                 ephemeral=True,
             )
         return
-    view = SafeView(timeout=120)
-    view.add_item(
-        ReleaseSelect(kind="movie", options=top, payload={"movie_id": movie_id})
-    )
+    view = VersionPickerView(bot.radarr, releases, "movie_status")
     await interaction.followup.send(
-        f"⚠️ No **{expected_quality_label}** releases found right now. Pick an available release to grab:",
+        f"⚠️ No **{expected_quality_label}** releases found right now. {view.summary()}",
         view=view,
         ephemeral=True,
     )
@@ -1126,8 +1168,7 @@ async def maybe_offer_release_picker_for_series(
             "✅ Series added and releases match your profile.", ephemeral=True
         )
         return
-    top = releases[:25]
-    if not top:
+    if not releases:
         try:
             await bot.sonarr.trigger_series_search(series_id)
             await interaction.followup.send(
@@ -1140,90 +1181,9 @@ async def maybe_offer_release_picker_for_series(
                 ephemeral=True,
             )
         return
-    view = SafeView(timeout=120)
-    # carry both series and episode ids, Sonarr grabs by guid/indexerId independent of episode param
-    view.add_item(
-        ReleaseSelect(
-            kind="series",
-            options=top,
-            payload={"series_id": series_id, "episode_id": episode["id"]},
-        )
-    )
+    view = VersionPickerView(bot.sonarr, releases, "series_status")
     await interaction.followup.send(
-        f"⚠️ No **{expected_quality_label}** releases found right now. Pick an available release to grab:",
+        f"⚠️ No **{expected_quality_label}** releases found right now. {view.summary()}",
         view=view,
         ephemeral=True,
     )
-
-
-class ReleaseSelect(discord.ui.Select):
-    """
-    Presents available releases. On selection, we POST /release with guid + indexerId.
-    """
-
-    def __init__(self, kind: str, options: list[dict], payload: dict):
-        self.kind = kind  # "movie" | "series"
-        self.payload = payload
-        self.releases = options[:25]
-        select_opts: list[discord.SelectOption] = []
-        for i, r in enumerate(self.releases):
-            qname = r.get("quality", {}).get("quality", {}).get("name", "?")
-            indexer = r.get("indexer", "?")
-            size = r.get("size", "")
-            size_gb = (
-                f"{(size/1_000_000_000):.1f} GB"
-                if isinstance(size, (int, float)) and size > 0
-                else ""
-            )
-            age = r.get("age", "")
-            label = f"{qname} • {indexer} • {size_gb}"
-            # The value is a list position: guids can exceed Discord's 100 characters
-            if r.get("guid"):
-                select_opts.append(discord.SelectOption(label=label[:100], value=str(i)))
-        placeholder = "Choose a release to grab…"
-        super().__init__(
-            placeholder=placeholder,
-            min_values=1,
-            max_values=1,
-            options=select_opts
-            or [discord.SelectOption(label="No releases available", value="none")],
-        )
-
-    async def callback(self, interaction: discord.Interaction):
-        assert isinstance(interaction.client, SlavarrBot)
-        bot: SlavarrBot = interaction.client
-        if not self.values or self.values[0] == "none":
-            await interaction.response.send_message(
-                "No releases to choose from.", ephemeral=True
-            )
-            return
-        release = self.releases[int(self.values[0])]
-        guid, indexer_id = release["guid"], int(release.get("indexerId") or 0)
-        await interaction.response.defer(thinking=True, ephemeral=True)
-        try:
-            if self.kind == "movie":
-                await bot.radarr.post_release(guid, indexer_id)
-            else:
-                await bot.sonarr.post_release(guid, indexer_id)
-            await interaction.followup.send(
-                "✅ Grabbed the selected release.", ephemeral=True
-            )
-        except Exception as e:
-            log.exception("Grab failed: %s", e)
-            # try to trigger a search and inform user
-            try:
-                if self.kind == "movie":
-                    await bot.radarr.trigger_movie_search(self.payload.get("movie_id"))
-                else:
-                    await bot.sonarr.trigger_series_search(
-                        self.payload.get("series_id")
-                    )
-                await interaction.followup.send(
-                    "⚠️ Couldn’t grab from cache (maybe expired). Triggered a fresh search—try again shortly.",
-                    ephemeral=True,
-                )
-            except Exception:
-                await interaction.followup.send(
-                    "❌ Couldn’t grab and couldn’t trigger a search. Please try again later.",
-                    ephemeral=True,
-                )

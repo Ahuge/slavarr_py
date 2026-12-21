@@ -109,11 +109,11 @@ class RadarrClient:
 
     async def get_releases(self, movie_id: int) -> list[dict]:
         """
-        Get cached indexer releases for a specific movie.
+        Search the indexers for a specific movie. This can take a while.
         """
         url = f"{self.base_url}/api/v3/release"
         headers = {"X-Api-Key": self.api_key}
-        r = await self._client.get(url, headers=headers, params={"movieId": movie_id})
+        r = await self._client.get(url, headers=headers, params={"movieId": movie_id}, timeout=120.0)
         r.raise_for_status()
         data = r.json()
         # Radarr returns a list

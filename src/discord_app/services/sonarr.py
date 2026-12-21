@@ -227,10 +227,18 @@ class SonarrClient:
         return candidates[0]
 
     async def get_releases_for_episode(self, episode_id: int) -> list[dict]:
-        url = f"{self.base_url}/api/v3/release"
-        headers = {"X-Api-Key": self.api_key}
+        return await self._search_releases(episodeId=episode_id)
+
+    async def get_releases_for_season(self, series_id: int, season_number: int) -> list[dict]:
+        return await self._search_releases(seriesId=series_id, seasonNumber=season_number)
+
+    async def _search_releases(self, **params) -> list[dict]:
+        """Search the indexers. This can take a while."""
         r = await self._client.get(
-            url, headers=headers, params={"episodeId": episode_id}
+            f"{self.base_url}/api/v3/release",
+            headers={"X-Api-Key": self.api_key},
+            params=params,
+            timeout=120.0,
         )
         r.raise_for_status()
         data = r.json()

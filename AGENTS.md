@@ -22,7 +22,8 @@ No linter or typechecker configured.
 
 ## Architecture
 - `src/discord_app/main.py` – entry point; runs Discord bot + uvicorn concurrently via `asyncio.gather`
-- `src/discord_app/discord_bot.py` – `SlavarrBot` class, all slash commands (`/movie_add`, `/series_add`, `/movie_status`, `/series_status`), UI views, and tracking loops
+- `src/discord_app/discord_bot.py` – `SlavarrBot` class, all slash commands (`/movie_add`, `/series_add`, `/movie_status`, `/series_status`, `/movie_versions`, `/series_versions`), add flows, and tracking loops
+- `src/discord_app/version_picker.py` – browse and grab releases; `src/discord_app/ui.py` – shared `SafeView` base (use it for every view)
 - `src/discord_app/services/` – `radarr.py`, `sonarr.py`, `plex.py`, `transmission.py` (async HTTP clients)
 - `src/discord_app/webhook.py` – FastAPI app with `/healthz` (GET) and `/` (POST for Radarr/Sonarr events)
 - `src/discord_app/db.py` – SQLAlchemy SQLite with `User` and `UserEvent` tables
