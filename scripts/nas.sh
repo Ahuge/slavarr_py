@@ -1,0 +1,133 @@
+# Runs on the NAS (plain sh); sent there by deploy.sh.
+# Arguments: <image repo> <command> [argument]
+set -eu
+
+# --- find docker
+fail() { echo "NAS: $*" >&2; exit 1; }
+for d in /share/*/.qpkg/container-station/bin /share/*/.qpkg/container-station/usr/bin /usr/local/bin; do
+  [ -d "$d" ] && PATH="$PATH:$d"
+done
+export PATH
+command -v docker >/dev/null 2>&1 || fail "docker was not found. Is Container Station installed?"
+DOCKER=docker
+if ! docker info >/dev/null 2>&1; then
+  sudo -n docker info >/dev/null 2>&1 || fail "this user may not use docker. Use a NAS administrator account."
+  DOCKER="sudo -n $(command -v docker)"
+fi
+# --- end
+
+REPO=$1; COMMAND=$2; ARG=${3:-}
+
+label() { $DOCKER inspect -f "{{index .Config.Labels \"com.docker.compose.$1\"}}" "$ID"; }
+
+find_bot() {
+  ID=$($DOCKER ps -a --format '{{.ID}} {{.Image}}' | awk -v r="$REPO:" 'index($2, r) == 1 {print $1}')
+  [ -n "$ID" ] || fail "no container uses $REPO."
+  [ "$(echo "$ID" | wc -l)" -eq 1 ] || fail "more than one container uses $REPO."
+  IMAGE=$($DOCKER inspect -f '{{.Config.Image}}' "$ID")
+  PROJECT=$(label project)
+  SERVICE=$(label service)
+  FILE=$(label project.config_files)
+  DIR=$(label project.working_dir)
+  [ -n "$PROJECT" ] && [ -n "$FILE" ] || fail "the bot wasn't started from a compose file."
+  case "$FILE" in /*) ;; *) FILE="$DIR/$FILE" ;; esac
+  [ -f "$FILE" ] || fail "its compose file is not at $FILE."
+}
+
+compose() {
+  if $DOCKER compose version >/dev/null 2>&1; then
+    $DOCKER compose -p "$PROJECT" -f "$FILE" "$@"
+  else
+    command -v docker-compose >/dev/null 2>&1 || fail "docker compose was not found."
+    # shellcheck disable=SC2086 # may include "sudo -n"
+    ${DOCKER%docker}docker-compose -p "$PROJECT" -f "$FILE" "$@"
+  fi
+}
+
+# Point the compose file at a tag, keeping its owner and permissions
+set_tag() {
+  new=$(sed "s#^\([[:space:]]*image:[[:space:]]*[\"']\{0,1\}$REPO:\)[^\"'[:space:]]*#\1$1#" "$FILE")
+  [ "$(echo "$new" | grep -c "$REPO:$1")" -eq 1 ] || fail "couldn't find the image line in $FILE."
+  echo "$new" > "$FILE"
+}
+
+# Wait until the bot is healthy; images without a health check must just keep running
+wait_healthy() {
+  tries=0
+  while [ $tries -lt "${HEALTH_TRIES:-36}" ]; do
+    sleep 5
+    tries=$((tries + 1))
+    ID=$($DOCKER ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter "label=com.docker.compose.service=$SERVICE" | head -n 1)
+    [ -n "$ID" ] || continue
+    state=$($DOCKER inspect -f '{{.State.Status}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$ID")
+    case "$state" in
+      "running 0 healthy") return 0 ;;
+      "running 0 none") [ $tries -lt 6 ] || return 0 ;;
+      "running 0 starting") ;;
+      *) echo "The bot is not healthy: $state"; return 1 ;;
+    esac
+  done
+  echo "The bot did not become healthy in time."
+  return 1
+}
+
+backup_database() {
+  $DOCKER exec "$ID" python -c '
+import os, sqlite3
+path = os.environ.get("DB_PATH", "/app/data/slavarr.db")
+if os.path.exists(path):
+    source, copy = sqlite3.connect(path), sqlite3.connect(path + ".bak")
+    source.backup(copy)
+    print("Database backed up to", path + ".bak")
+' || echo "Warning: the database could not be backed up."
+}
+
+case "$COMMAND" in
+  has)
+    $DOCKER image inspect "$ARG" >/dev/null 2>&1
+    ;;
+  current)
+    find_bot
+    echo "${IMAGE##*:}"
+    ;;
+  previous)
+    find_bot
+    [ -s "$FILE.previous-tag" ] || exit 1
+    cat "$FILE.previous-tag"
+    ;;
+  status)
+    find_bot
+    echo "Running:      $IMAGE"
+    echo "State:        $($DOCKER inspect -f '{{.State.Status}}{{if .State.Health}} ({{.State.Health.Status}}){{end}}' "$ID")"
+    echo "Compose file: $FILE"
+    names=$($DOCKER inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$ID" | sed -n 's/^\([A-Z_]*\)=..*/\1/p')
+    for name in DISCORD_TOKEN DISCORD_CLIENT_ID RADARR_URL RADARR_API_KEY SONARR_URL SONARR_API_KEY; do
+      echo "$names" | grep -qx "$name" || echo "Warning: $name is not set in the NAS .env"
+    done
+    ;;
+  deploy)
+    find_bot
+    old=${IMAGE##*:}
+    $DOCKER image inspect "$REPO:$ARG" >/dev/null 2>&1 || fail "$REPO:$ARG is not on the NAS."
+    [ -w "$FILE" ] || fail "no permission to change $FILE."
+    backup_database
+    cp -p "$FILE" "$FILE.before-deploy"
+    set_tag "$ARG"
+    if compose up -d "$SERVICE" && wait_healthy; then
+      echo "$old" > "$FILE.previous-tag"
+      echo "The bot is running and healthy."
+      exit 0
+    fi
+    echo "--- last log lines"
+    [ -z "$ID" ] || $DOCKER logs --tail 25 "$ID" 2>&1 || true
+    echo "--- putting $old back"
+    cat "$FILE.before-deploy" > "$FILE"
+    if compose up -d "$SERVICE" && wait_healthy; then
+      echo "The previous version is running again."
+    else
+      echo "WARNING: the previous version did not start either. Check Container Station."
+    fi
+    exit 1
+    ;;
+  *) fail "unknown command $COMMAND" ;;
+esac
