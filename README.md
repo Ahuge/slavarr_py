@@ -1,40 +1,38 @@
-# Slavarr (Python rewrite) – Starter
+# Slavarr
 
-This is a starter scaffold for a Discord bot that integrates with Radarr/Sonarr and a FastAPI webhook server.
+A Discord bot for adding movies and shows to Radarr and Sonarr, following downloads, and choosing or replacing versions.
+It can also use Plex and Transmission.
 
-## Features (initial)
-- Discord bot using `discord.py` 2.x with slash commands
-- `/movie add <query>`: searches Radarr and shows a select dropdown to add a movie
-- SQLite with SQLAlchemy for per-user preferences (auto_subscribe, dm_instead)
-- FastAPI webhook server on port **3001** (stub routes ready for Radarr/Sonarr events)
-- Single-process startup that runs both the Discord gateway and the FastAPI server
+| Command | What it does |
+| --- | --- |
+| `/movie_add`, `/series_add` | Search for something and add it |
+| `/movie_status`, `/series_status` | Follow a download |
+| `/movie_versions`, `/series_versions` | See the available versions, and download or replace one |
+| `/replacements` | Check on the versions you asked to replace |
 
-## Quick start
+## Run it locally
 
-1. Create `.env` from example:
-   ```bash
-   cp .env.example .env
-   ```
+Needs Python 3.11 or newer.
 
-2. Install dependencies (Python 3.11+ recommended):
-   ```bash
-   python -m venv .venv
-   source .venv/bin/activate  # on Windows: .venv\Scripts\activate
-   pip install -r requirements.txt
-   ```
-
-3. Run:
-   ```bash
-   python -m src.discord_app.main
-   ```
-
-4. In Discord Developer Portal, add the bot to your server (the invite URL is logged at startup).
-   In Radarr/Sonarr, configure **Connect → Webhook** to point to your public URL (PORT=3001) `/` endpoint.
-
-## Docker
 ```bash
-docker compose up --build
+cp .env.example .env        # then fill it in
+python -m venv .venv
+source .venv/bin/activate   # on Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+python -m src.discord_app.main
 ```
 
-## Notes
-- This is a starting point. Add Sonarr, more event types, and richer settings as you iterate.
+The log shows a link for inviting the bot to your server. The same process runs a web server on port 3001:
+`/healthz` reports whether the bot is connected, and `/` receives Radarr and Sonarr webhooks (**Connect > Webhook**).
+
+## Test it
+
+```bash
+PYTHONPATH=src python -m pytest tests/ -v
+```
+
+## More
+
+- [Deploying to the NAS](docs/deployment.md): deploy, roll back, change settings, fix problems
+- [Radarr and Sonarr settings](docs/media-settings.md): quality order, size limits and what the marks mean
+- [AGENTS.md](AGENTS.md): how the code is organized

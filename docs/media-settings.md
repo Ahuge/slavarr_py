@@ -1,0 +1,46 @@
+# Radarr and Sonarr settings
+
+These live in Radarr and Sonarr, not in this repo, but they decide what gets downloaded and how the bot sorts and
+marks versions. This is how they were set on 2026-12-21. Space on the NAS is limited, so small files are preferred.
+
+## Quality profiles
+
+| Profile | Best to worst |
+| --- | --- |
+| HD - 720p/1080p (most titles) | 1080p web, 1080p TV, 1080p Blu-ray, 720p web, 720p Blu-ray, 720p TV |
+| HD-1080p | 1080p web, 1080p TV, 1080p Blu-ray |
+| HD-720p | 720p web, 720p Blu-ray, 720p TV |
+
+- Remuxes and 4K are off. A 4K movie already in the library stays there.
+- Automatic upgrades are off, so changing the order doesn't download the library again.
+- **In the API, the last item in a profile is the best one.** The website shows the best one at the top.
+
+## Size
+
+| What | Limit | Set by |
+| --- | --- | --- |
+| Movies | 8 GB (6 GB for the MeGusta and LAMA formats) | Custom formats and a minimum score of 50 |
+| TV | 30 MB per minute: about 1.4 GB for 45 minutes, 1.9 GB for an hour | Sonarr > Settings > Quality |
+
+The custom formats "Small Size" (up to 4 GB) and "Medium Size" (up to 8 GB) are what lift a version over the minimum
+score. Bigger versions, and names that mention neither x264/H.264 nor x265/HEVC, score too low. They are never
+picked automatically, but can be picked by hand.
+
+The 8 GB limit also applies to a full season in one download, so large season packs get a warning too.
+
+## x265 before x264
+
+MeGusta and LAMA versions have their own scores, with x265 above x264. "x265 (any group)" adds 40 for everyone else.
+Keep it below 50, or it would let big files past the minimum score. Quality order counts before any of these scores.
+
+## Replaced files
+
+Both apps move replaced files to a recycle bin (`/movies/.recycle/` and `/tv/.recycle/`) and empty it after 7 days.
+
+## How the bot marks versions
+
+| Mark | Meaning |
+| --- | --- |
+| ✅ | No known problems |
+| ⚠️ | Radarr or Sonarr has an objection, or someone replaced this version before |
+| 🔴 | No seeders, or a movie over 25 GB (`HUGE_MOVIE` in `version_picker.py`) |

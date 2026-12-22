@@ -49,6 +49,8 @@ scripts/deploy.sh --check  # show what is running; changes nothing
 ```
 Needs `scripts/deploy.env` (see `scripts/deploy.env.example`). It rolls back by itself if the bot isn't healthy; `--rollback` goes back by hand. `scripts/nas.sh` is the part that runs on the NAS. The tag on the NAS is the one that counts; the one in this repo's `docker-compose.yml` is not updated.
 
+Full guide, including first-time setup, file locations and troubleshooting: `docs/deployment.md`. The Radarr/Sonarr settings the bot depends on are in `docs/media-settings.md`; update it when you change them.
+
 ## Environment Quirks
 - `DB_PATH` has duplicate definition in `.env` (line 18: `/app/data/slavarr.db`, line 38: `slavarr.db`) - later one takes precedence with python-dotenv
 - `RADARR_URL`/`SONARR_URL` are `.rstrip("/")` in config – trailing slashes are stripped automatically
