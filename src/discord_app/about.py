@@ -106,7 +106,11 @@ class Announcer:
                     return
             try:
                 channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
-                await channel.send(embed=discord.Embed(title=title, description=text, color=COLOR))
+                await channel.send(
+                    "@everyone",
+                    embed=discord.Embed(title=title, description=text, color=COLOR),
+                    allowed_mentions=discord.AllowedMentions(everyone=True),
+                )
             except discord.HTTPException as e:
                 log.warning("The release message could not be posted; it will be tried at the next start: %s", e)
                 return
