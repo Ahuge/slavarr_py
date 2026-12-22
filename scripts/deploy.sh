@@ -59,7 +59,10 @@ if [ "$action" = setup ]; then
   [ -f "$key" ] || die "No public key at $key"
   ssh "${ssh_opts[@]}" "$NAS_USER@$NAS_HOST" \
     'umask 077; mkdir -p ~/.ssh; touch ~/.ssh/authorized_keys; read -r k; grep -qxF "$k" ~/.ssh/authorized_keys || echo "$k" >> ~/.ssh/authorized_keys' < "$key"
-  say "Key installed"
+  # A new connection that may only use the key. The NAS can lose it if its home folders weren't ready.
+  ssh -p "${NAS_PORT:-22}" -i "${key%.pub}" -o ConnectTimeout=10 -o BatchMode=yes -o ControlPath=none \
+    "$NAS_USER@$NAS_HOST" true || die "The key was copied, but the NAS doesn't accept it. Wait a minute and run --setup-key again."
+  say "Key installed and working"
   exit 0
 fi
 
