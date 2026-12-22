@@ -72,6 +72,21 @@ class Optimization(Base):
     missing_since: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class Request(Base):
+    """A movie or season someone added and is waiting for."""
+
+    __tablename__ = "requests"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    service: Mapped[str] = mapped_column(String(16))  # "radarr" | "sonarr"
+    item_id: Mapped[int] = mapped_column(Integer)  # movie or series id
+    season: Mapped[int | None] = mapped_column(Integer)  # None for a movie
+    title: Mapped[str] = mapped_column(String)
+    created_at: Mapped[datetime] = mapped_column(DateTime)  # UTC
+    ready_since: Mapped[datetime | None] = mapped_column(DateTime)  # downloaded, but not seen in Plex yet
+    state: Mapped[str] = mapped_column(String(16), default="active")  # active | done | removed | expired
+
+
 class Announcement(Base):
     """A release message that has been posted."""
 
