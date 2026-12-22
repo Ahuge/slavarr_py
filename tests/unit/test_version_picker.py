@@ -68,6 +68,16 @@ class TestDetails:
         single, pack = release(2, rejections=[HAVE_FILE]), release(3, fullSeason=True)
         assert vp.sort_releases([bad, single, {"title": "no guid"}, pack]) == [pack, single, bad]
 
+    def test_best_version_comes_first(self):
+        def movie(n, resolution, score, seeders, **extra):
+            return release(n, quality={"quality": {"resolution": resolution}}, customFormatScore=score, seeders=seeders, **extra)
+
+        hd = movie(1, 720, 999, 500)
+        popular, quiet = movie(2, 1080, 965, 171), movie(3, 1080, 965, 6)
+        plain = movie(4, 1080, 60, 900)
+        unwanted = movie(5, 2160, 999, 999, rejections=["Bluray-2160p is not wanted in profile"])
+        assert vp.sort_releases([hd, unwanted, plain, quiet, popular]) == [popular, quiet, plain, hd, unwanted]
+
     def test_label(self):
         assert vp.option_label(release()) == "WEBDL-1080p • 4.2 GB • 35 seeders"
         assert vp.option_label(release(seasonNumber=1, episodeNumbers=[3, 4])).startswith("S01E03E04 • ")

@@ -9,7 +9,7 @@ import pytest
 import discord_app.discord_bot as b
 from discord_app.ui import GENERIC_ERROR
 from discord_app.services.radarr import MovieResult, RadarrClient
-from discord_app.services.sonarr import SonarrClient
+from discord_app.services.sonarr import SeriesResult, SonarrClient
 
 PROFILES = [{"id": 4, "name": "HD-1080p"}]
 SEASONS = [{"seasonNumber": 1, "monitored": False}, {"seasonNumber": 2, "monitored": False}]
@@ -311,6 +311,86 @@ class TestCommands:
         await b.ContentCommands.movie_status.callback(b.ContentCommands(bot), interaction, "m")
         embed = interaction.followup.send.call_args.kwargs["embed"]
         assert any("60.0%" in f.value for f in embed.fields)
+
+
+class TestSeriesCommands:
+    @pytest.fixture(autouse=True)
+    def show(self, bot):
+        bot.sonarr.search_series.return_value = [SeriesResult(title="Show", year=2020, tvdbId=5, tmdbId=6)]
+        bot.sonarr.get_series_by_tvdb_or_tmdb.return_value = {
+            "id": 8, "title": "Show", "seasons": SEASONS,
+            "statistics": {"episodeFileCount": 1, "totalEpisodeCount": 4, "percentOfEpisodes": 25.0},
+        }
+
+    async def run(self, bot, interaction, command):
+        await command.callback(b.ContentCommands(bot), interaction, "show")
+        return interaction.followup.send.call_args
+
+    @pytest.mark.parametrize("in_sonarr,in_plex", [(True, True), (True, False), (False, True)])
+    async def test_ticked_only_when_in_sonarr_and_plex(self, bot, interaction, in_sonarr, in_plex):
+        bot.sonarr.get_existing_by_ids.return_value = {"id": 8} if in_sonarr else None
+        bot.plex = AsyncMock()
+        bot.plex.series_exists.return_value = in_plex
+        view = (await self.run(bot, interaction, b.ContentCommands.series_add)).kwargs["view"]
+        label = child(view, b.SeriesSelect).options[0].label
+        assert label.startswith("✅") is (in_sonarr and in_plex)
+
+    async def test_choosing_a_show_opens_the_wizard(self, bot, interaction):
+        bot.sonarr.list_quality_profiles.return_value = PROFILES
+        bot.sonarr.season_file_counts.return_value = {1: {"total": 2, "have": 2}, 2: {"total": 2, "have": 1}}
+        view = (await self.run(bot, interaction, b.ContentCommands.series_add)).kwargs["view"]
+        await choose(child(view, b.SeriesSelect), interaction, "tvdb:5|tmdb:6")
+        wizard = interaction.followup.send.call_args.kwargs["view"]
+        assert wizard.existing_id == 8
+        labels = [o.label for o in child(wizard, b.SeasonMultiSelect).options]
+        assert "✅" in labels[0] and "➖" in labels[1]
+
+    async def test_status(self, bot, interaction):
+        bot.sonarr.get_queue.return_value = [
+            {"seriesId": 8, "downloadId": "H", "size": 100, "sizeleft": 25, "status": "downloading", "timeleft": "00:10"}
+        ]
+        bot.transmission = AsyncMock()
+        bot.transmission.get_by_hash.return_value = {"percentDone": 0.75}
+        bot.transmission.human_status = lambda t: "downloading"
+        embed = (await self.run(bot, interaction, b.ContentCommands.series_status)).kwargs["embed"]
+        values = {f.name: f.value for f in embed.fields}
+        assert values["Progress"] == "1/4 episodes (25.0%)"
+        assert "75.0%" in values["Queue"] and values["Transmission"].startswith("downloading | 75.0%")
+
+    @pytest.mark.parametrize("command", ["series_add", "series_status"])
+    async def test_nothing_found_failed_or_not_configured(self, bot, interaction, command):
+        command = getattr(b.ContentCommands, command)
+        bot.sonarr.search_series.return_value = []
+        assert "No series found" in (await self.run(bot, interaction, command)).args[0]
+        bot.sonarr.search_series.side_effect = http_error()
+        assert "failed" in (await self.run(bot, interaction, command)).args[0].lower()
+        bot.sonarr = None
+        await self.run(bot, interaction, command)
+        assert "not configured" in interaction.response.send_message.call_args.args[0]
+
+    async def test_status_of_an_unknown_show(self, bot, interaction):
+        bot.sonarr.get_series_by_tvdb_or_tmdb.return_value = None
+        assert "Not in Sonarr" in (await self.run(bot, interaction, b.ContentCommands.series_status)).args[0]
+
+
+class TestMovieStatus:
+    async def run(self, bot, interaction):
+        await b.ContentCommands.movie_status.callback(b.ContentCommands(bot), interaction, "m")
+        return interaction.followup.send.call_args
+
+    async def test_downloaded_movie_offers_a_replacement(self, bot, interaction):
+        bot.radarr.search_movies.return_value = [MovieResult(title="M", tmdbId=9)]
+        bot.radarr.get_movie_by_tmdb.return_value = {"id": 1, "title": "M", "year": 2024, "movieFile": {"id": 70}}
+        assert isinstance((await self.run(bot, interaction)).kwargs["view"], b.BadVersionView)
+
+    async def test_missing_or_failed(self, bot, interaction):
+        bot.radarr.search_movies.return_value = []
+        assert "No movies found" in (await self.run(bot, interaction)).args[0]
+        bot.radarr.search_movies.return_value = [MovieResult(title="M", tmdbId=9)]
+        bot.radarr.get_movie_by_tmdb.return_value = None
+        assert "Not in Radarr" in (await self.run(bot, interaction)).args[0]
+        bot.radarr.search_movies.side_effect = http_error()
+        assert "failed" in (await self.run(bot, interaction)).args[0]
 
 
 class TestConnectionState:

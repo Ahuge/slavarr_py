@@ -67,11 +67,15 @@ def option_label(release: dict) -> str:
 
 
 def sort_releases(releases: list[dict]) -> list[dict]:
-    """Versions without concerns first, then season packs; otherwise keep the server's ranking."""
-    return sorted(
-        (r for r in releases if r.get("guid")),
-        key=lambda r: (bool(concerns(r)), not r.get("fullSeason")),
-    )
+    """Best first: no concerns, whole seasons, resolution, the server's own score, then seeders."""
+    def rank(r: dict):
+        resolution = ((r.get("quality") or {}).get("quality") or {}).get("resolution") or 0
+        return (
+            bool(concerns(r)), not r.get("fullSeason"), -resolution,
+            -(r.get("customFormatScore") or 0), -(r.get("seeders") or 0),
+        )
+
+    return sorted((r for r in releases if r.get("guid")), key=rank)
 
 
 def release_embed(release: dict, replacing: bool = False) -> discord.Embed:
