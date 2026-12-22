@@ -27,6 +27,9 @@ class Settings(BaseModel):
     transmission_url: str | None = None
     transmission_user: str | None = None
     transmission_password: str | None = None
+    github_repo: str | None = None
+    updates_channel_id: int | None = None
+    github_token: str | None = None
 
 
 def load_settings() -> Settings:
@@ -37,7 +40,14 @@ def load_settings() -> Settings:
     sonarr_url = os.getenv("SONARR_URL")
     radarr_url = os.getenv("RADARR_URL")
     plex_url = os.getenv("PLEX_URL")
-    
+
+    required = ["DISCORD_TOKEN", "DISCORD_CLIENT_ID", "RADARR_URL", "RADARR_API_KEY"]
+    if sonarr_url:
+        required.append("SONARR_API_KEY")
+    missing = [name for name in required if not os.getenv(name)]
+    if missing:
+        raise RuntimeError(f"Missing required settings: {', '.join(missing)}")
+
     settings = Settings(
         discord_token=os.getenv("DISCORD_TOKEN", ""),
         discord_client_id=int(os.getenv("DISCORD_CLIENT_ID", "0")),
@@ -69,6 +79,9 @@ def load_settings() -> Settings:
         transmission_url=os.getenv("TRANSMISSION_URL"),
         transmission_user=os.getenv("TRANSMISSION_USER"),
         transmission_password=os.getenv("TRANSMISSION_PASSWORD"),
+        github_repo=os.getenv("GITHUB_REPO"),
+        updates_channel_id=int(os.getenv("UPDATES_CHANNEL_ID") or 0) or None,
+        github_token=os.getenv("GITHUB_TOKEN"),
     )
     
     # Debug logging

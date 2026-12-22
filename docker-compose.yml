@@ -1,6 +1,7 @@
 services:
   slavarr:
-    image: ghcr.io/ahuge/slavarr_py:6c48e6a0a00bddd6f4277dc4fddcb3c541bf34df
+    # scripts/deploy.sh sets the tag in the copy on the NAS, not here
+    image: ghcr.io/ahuge/slavarr_py:4c534e9fb3a23a028da00808a0f01bdeda95e7e5
     env_file:
       - /share/CACHEDEV1_DATA/PlexRoot/ContainerConfig/slavarr/.env
     network_mode: host

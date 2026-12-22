@@ -62,10 +62,10 @@ class RadarrClient:
         return data[0] if data else None
 
     async def get_queue(self) -> list[dict]:
-        """Get current download queue; tolerate either {records:[...]} or raw list."""
+        """Get the whole download queue (the default page is only 10 items); tolerate either {records:[...]} or raw list."""
         url = f"{self.base_url}/api/v3/queue"
         headers = {"X-Api-Key": self.api_key}
-        r = await self._client.get(url, headers=headers)
+        r = await self._client.get(url, headers=headers, params={"pageSize": 1000})
         r.raise_for_status()
         data = r.json()
         return data.get("records", data) if isinstance(data, dict) else data
@@ -87,7 +87,7 @@ class RadarrClient:
         for it in q_items:
             if it.get("movieId") == movie_id:
                 return {
-                    "progress": it.get("sizeleft", 0.0),
+                    "sizeleft": it.get("sizeleft", 0.0),
                     "size": it.get("size", 0.0),
                     "status": it.get("status"),
                     "title": it.get("title"),
@@ -109,11 +109,11 @@ class RadarrClient:
 
     async def get_releases(self, movie_id: int) -> list[dict]:
         """
-        Get cached indexer releases for a specific movie.
+        Search the indexers for a specific movie. This can take a while.
         """
         url = f"{self.base_url}/api/v3/release"
         headers = {"X-Api-Key": self.api_key}
-        r = await self._client.get(url, headers=headers, params={"movieId": movie_id})
+        r = await self._client.get(url, headers=headers, params={"movieId": movie_id}, timeout=120.0)
         r.raise_for_status()
         data = r.json()
         # Radarr returns a list
@@ -168,6 +168,56 @@ class RadarrClient:
             "addOptions": {"searchForMovie": True},
         }
         r = await self._client.post(url, headers=headers, json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    async def current_files(self, movie_id: int) -> dict[int, int]:
+        """Map the movie id to its current file id, if it has one."""
+        file = ((await self.get_movie_by_id(movie_id)) or {}).get("movieFile")
+        return {movie_id: file["id"]} if file else {}
+
+    async def get_command(self, command_id: int) -> dict | None:
+        r = await self._client.get(
+            f"{self.base_url}/api/v3/command/{command_id}", headers={"X-Api-Key": self.api_key}
+        )
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.json()
+
+    async def preview_import(self, download_id: str) -> list[dict]:
+        """List a finished download's files, with any objections to importing them."""
+        r = await self._client.get(
+            f"{self.base_url}/api/v3/manualimport",
+            headers={"X-Api-Key": self.api_key},
+            params={"downloadId": download_id, "filterExistingFiles": "false"},
+            timeout=120.0,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def import_files(self, files: list[dict], download_id: str) -> dict:
+        """Import files from preview_import, replacing any existing ones. Returns the command."""
+        payload = {
+            "name": "ManualImport",
+            "importMode": "auto",
+            "files": [
+                {
+                    "path": f["path"],
+                    "folderName": f.get("folderName") or "",
+                    "movieId": f["movie"]["id"],
+                    "quality": f["quality"],
+                    "languages": f.get("languages") or [],
+                    "releaseGroup": f.get("releaseGroup") or "",
+                    "indexerFlags": f.get("indexerFlags") or 0,
+                    "downloadId": download_id,
+                }
+                for f in files
+            ],
+        }
+        r = await self._client.post(
+            f"{self.base_url}/api/v3/command", headers={"X-Api-Key": self.api_key}, json=payload
+        )
         r.raise_for_status()
         return r.json()
 
