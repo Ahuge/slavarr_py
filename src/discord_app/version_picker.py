@@ -139,11 +139,13 @@ def option_description(release: dict) -> str:
 
 
 def sort_releases(releases: list[dict]) -> list[dict]:
-    """Best first: fewest warnings (green, yellow, red), whole seasons, resolution, the server's own score, then seeders."""
+    """Best first: fewest warnings (green, yellow, red), whole seasons, then the order Radarr/Sonarr would use.
+
+    That order (`releaseWeight`) follows the quality profile; the rest is for when it is missing."""
     def rank(r: dict):
         resolution = ((r.get("quality") or {}).get("quality") or {}).get("resolution") or 0
         return (
-            severity(r), not r.get("fullSeason"), -resolution,
+            severity(r), not r.get("fullSeason"), r.get("releaseWeight") or 0, -resolution,
             -(r.get("customFormatScore") or 0), -(r.get("seeders") or 0),
         )
 

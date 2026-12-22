@@ -121,6 +121,12 @@ class TestDetails:
         unwanted = movie(5, 2160, 999, 999, rejections=["Bluray-2160p is not wanted in profile"])
         assert vp.sort_releases([hd, unwanted, plain, quiet, popular]) == [popular, quiet, plain, hd, unwanted]
 
+    def test_server_order_beats_resolution(self):
+        bluray = release(1, quality={"quality": {"resolution": 1080}}, releaseWeight=3, seeders=900)
+        web = release(2, quality={"quality": {"resolution": 1080}}, releaseWeight=1)
+        web_720 = release(3, quality={"quality": {"resolution": 720}}, releaseWeight=2)
+        assert vp.sort_releases([bluray, web_720, web]) == [web, web_720, bluray]
+
     def test_label(self):
         assert vp.option_label(release()) == "WEBDL-1080p • 4.2 GB • 35 seeders"
         assert vp.option_label(release(seasonNumber=1, episodeNumbers=[3, 4])).startswith("S01E03E04 • ")
