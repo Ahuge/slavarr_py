@@ -88,6 +88,12 @@ Logs: Container Station, or `docker logs --tail 50 slavarr-slavarr-1` over SSH, 
 Build with the script, or from `git archive`, never from a folder that holds a `.env` file. Anyone who can download
 an image can read every file in it.
 
+## Announcing a release
+
+Add an entry at the top of `RELEASES` in `src/discord_app/about.py`, with a new id. After the next deploy the bot posts
+it once in the channel set by `UPDATES_CHANNEL_ID` in the NAS `.env`. Leave that setting out of your local `.env`, so
+test runs don't post anything.
+
 ## Feedback to GitHub
 
 `/feedback` needs `GITHUB_REPO` (`owner/name`) and `GITHUB_TOKEN` in the NAS `.env`. Create a

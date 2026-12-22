@@ -3,6 +3,7 @@ import logging
 import discord
 from discord import app_commands
 from discord.ext import commands, tasks
+from discord_app.about import Announcer, help_embed, welcome
 from discord_app.config import Settings
 from discord_app.db import init_engine, make_session_factory, User
 from discord_app.services.radarr import RadarrClient, MovieResult
@@ -22,6 +23,7 @@ log = logging.getLogger(__name__)
 class SlavarrBot(commands.Bot):
     def __init__(self, settings: Settings, **kwargs):
         intents = discord.Intents.default()
+        intents.members = True  # to welcome new members; must also be on in the Developer Portal
         super().__init__(command_prefix="!", intents=intents, **kwargs)
         self.settings = settings
         self.radarr = RadarrClient(settings.radarr_url, settings.radarr_api_key)
@@ -52,6 +54,7 @@ class SlavarrBot(commands.Bot):
         self.Session = make_session_factory(self.engine)
         self.replacer = Replacer(self)
         self.optimizer = Optimizer(self)
+        self.announcer = Announcer(self)
         self.github = (
             GitHubClient(settings.github_token, settings.github_repo)
             if settings.github_token and settings.github_repo
@@ -77,6 +80,10 @@ class SlavarrBot(commands.Bot):
 
     async def on_ready(self):
         self.discord_connected = True
+        await self.announcer.run()
+
+    async def on_member_join(self, member: discord.Member):
+        await welcome(member)
 
     async def on_resumed(self):
         self.discord_connected = True
@@ -743,6 +750,10 @@ class ContentCommands(commands.Cog):
         embed = details_embed(title, video, await self.bot.plex.makes_x265_copies())
         view = OptimizeView(self.bot.optimizer, rating_key, title, video)
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+
+    @app_commands.command(name="help", description="See everything this bot can do")
+    async def help(self, interaction: discord.Interaction):
+        await interaction.response.send_message(embed=help_embed(), ephemeral=True)
 
     @app_commands.command(name="feedback", description="Send an idea or report a problem")
     async def feedback(self, interaction: discord.Interaction):

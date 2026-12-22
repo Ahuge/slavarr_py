@@ -72,6 +72,13 @@ class Optimization(Base):
     missing_since: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class Announcement(Base):
+    """A release message that has been posted."""
+
+    __tablename__ = "announcements"
+    release_id: Mapped[str] = mapped_column(String, primary_key=True)
+
+
 def init_engine(db_path: str):
     # sqlite file; for in-memory tests, use sqlite://
     engine = create_engine(

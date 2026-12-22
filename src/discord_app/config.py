@@ -28,6 +28,7 @@ class Settings(BaseModel):
     transmission_user: str | None = None
     transmission_password: str | None = None
     github_repo: str | None = None
+    updates_channel_id: int | None = None
     github_token: str | None = None
 
 
@@ -79,6 +80,7 @@ def load_settings() -> Settings:
         transmission_user=os.getenv("TRANSMISSION_USER"),
         transmission_password=os.getenv("TRANSMISSION_PASSWORD"),
         github_repo=os.getenv("GITHUB_REPO"),
+        updates_channel_id=int(os.getenv("UPDATES_CHANNEL_ID") or 0) or None,
         github_token=os.getenv("GITHUB_TOKEN"),
     )
     

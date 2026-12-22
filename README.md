@@ -10,6 +10,7 @@ It can also use Plex and Transmission.
 | `/movie_versions`, `/series_versions` | See the available versions, and download or replace one |
 | `/movie_optimize`, `/series_optimize` | Make an extra copy that old TVs can play (needs Plex Pass) |
 | `/replacements` | Check on the versions you asked to replace |
+| `/help` | List all commands |
 | `/feedback` | Send text and images, which become a GitHub issue |
 
 ## Run it locally
@@ -26,6 +27,9 @@ python -m src.discord_app.main
 
 The log shows a link for inviting the bot to your server. The same process runs a web server on port 3001:
 `/healthz` reports whether the bot is connected, and `/` receives Radarr and Sonarr webhooks (**Connect > Webhook**).
+
+The bot welcomes new members, so **Server Members Intent** must be on under Bot in the
+[Discord Developer Portal](https://discord.com/developers/applications). Without it the bot can't start.
 
 ## Test it
 
