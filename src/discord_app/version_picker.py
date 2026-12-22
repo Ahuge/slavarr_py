@@ -1,6 +1,7 @@
 """Browse the available versions (releases) of a movie or show, and grab one."""
 import logging
 import math
+import re
 
 import discord
 
@@ -13,7 +14,29 @@ PAGE_SIZE = 25  # Discord's limit for one menu
 
 # Radarr/Sonarr reject every version once a file exists. These say nothing about the
 # version itself, so they are kept apart from real concerns such as having no seeders.
-EXISTING_FILE_PREFIXES = ("existing file", "not an upgrade for existing")
+EXISTING_FILE_PREFIXES = (
+    "existing file", "not an upgrade for existing", "not a custom format upgrade for existing",
+    "unable to determine release group for the existing file", "release is a repack for a different release group",
+)
+
+HUGE_MOVIE = 25_000_000_000  # bytes; bigger movies are marked red
+
+GOOD, WARN, BAD = 0, 1, 2
+ICONS = {GOOD: "✅", WARN: "⚠️", BAD: "🔴"}
+COLORS = {GOOD: 0x2ECC71, WARN: 0xF39C12, BAD: 0xE74C3C}
+
+# Radarr/Sonarr wording -> plain wording. Anything not listed is shown as it is.
+PLAIN_REASONS = [
+    (r"(.+) is not wanted in profile", r"\1 is turned off on this server"),
+    (r"(?:quality for )?release in queue .*", "Another version is already downloading"),
+    (r"([\d.]+ \w+) is larger than maximum allowed ([\d.]+ \w+).*", r"Over the server's \2 limit"),
+    (r"([\d.]+ \w+) is smaller than minimum allowed.*", "Suspiciously small"),
+    (r"not enough seeders: (\d+).*", r"Only \1 seeder(s)"),
+    (r"hardcode subs found.*", "Subtitles are burned into the picture"),
+    (r"(.+) is wanted, but found (.+)", r"Language is \2, not \1"),
+    (r"episode wasn't requested.*", "Includes other episodes"),
+    (r"unable to parse release", "The server can't tell what this is"),
+]
 
 
 def _clip(text: str, limit: int) -> str:
@@ -28,13 +51,54 @@ def size_text(size) -> str:
     return f"{size / 1_000_000_000:.1f} GB" if isinstance(size, (int, float)) and size > 0 else "size unknown"
 
 
+def is_movie(release: dict) -> bool:
+    return not any(key in release for key in ("fullSeason", "seasonNumber", "seriesId"))
+
+
+def serious_problems(release: dict) -> list[str]:
+    """Reasons that mark a version red."""
+    problems = []
+    if release.get("seeders") == 0:
+        problems.append("No seeders, may never finish")
+    size = release.get("size") or 0
+    if is_movie(release) and size > HUGE_MOVIE:
+        problems.append(f"Huge file ({size_text(size)})")
+    return problems
+
+
+def _plain_reason(reason: str, release: dict) -> str:
+    if re.match(r"custom formats .*below .*minimum", reason, re.I):
+        # The server's score is mostly about size, but it also drops unusual formats
+        big = (release.get("size") or 0) > 8_000_000_000
+        return "Bigger than the server prefers" if big else "Not a format the server prefers"
+    for pattern, plain in PLAIN_REASONS:
+        match = re.fullmatch(pattern, reason, re.I)
+        if match:
+            return match.expand(plain)
+    return reason
+
+
 def concerns(release: dict) -> list[str]:
-    """Reasons to be wary of this version, ignoring that a file already exists."""
-    avoid = [release["avoid"]] if release.get("avoid") else []
-    return avoid + [
-        str(r) for r in release.get("rejections") or []
-        if not str(r).lower().startswith(EXISTING_FILE_PREFIXES)
-    ]
+    """Reasons to be wary of this version, worst first, ignoring that a file already exists."""
+    serious = serious_problems(release)
+    reasons = serious + ([release["avoid"]] if release.get("avoid") else [])
+    for rejection in map(str, release.get("rejections") or []):
+        lowered = rejection.lower()
+        if lowered.startswith(EXISTING_FILE_PREFIXES):
+            continue
+        if release.get("seeders") == 0 and lowered.startswith("not enough seeders"):
+            continue  # already said
+        reason = _plain_reason(rejection, release)
+        if reason == "Bigger than the server prefers" and any(p.startswith("Huge file") for p in serious):
+            continue
+        reasons.append(reason)
+    return list(dict.fromkeys(reasons))
+
+
+def severity(release: dict) -> int:
+    if serious_problems(release):
+        return BAD
+    return WARN if concerns(release) else GOOD
 
 
 def replaces_file(release: dict) -> bool:
@@ -66,12 +130,20 @@ def option_label(release: dict) -> str:
     return _clip(" • ".join(p for p in parts if p), 100)
 
 
+def option_description(release: dict) -> str:
+    """Why a version is red or yellow, then its name."""
+    reasons = concerns(release)
+    text = ", ".join(reasons[:2]) + (f" (+{len(reasons) - 2} more)" if len(reasons) > 2 else "")
+    title = release.get("title") or "Unnamed release"
+    return _clip(f"{text} • {title}" if text else title, 100)
+
+
 def sort_releases(releases: list[dict]) -> list[dict]:
-    """Best first: no concerns, whole seasons, resolution, the server's own score, then seeders."""
+    """Best first: fewest warnings (green, yellow, red), whole seasons, resolution, the server's own score, then seeders."""
     def rank(r: dict):
         resolution = ((r.get("quality") or {}).get("quality") or {}).get("resolution") or 0
         return (
-            bool(concerns(r)), not r.get("fullSeason"), -resolution,
+            severity(r), not r.get("fullSeason"), -resolution,
             -(r.get("customFormatScore") or 0), -(r.get("seeders") or 0),
         )
 
@@ -79,10 +151,10 @@ def sort_releases(releases: list[dict]) -> list[dict]:
 
 
 def release_embed(release: dict, replacing: bool = False) -> discord.Embed:
-    problems = concerns(release)
+    problems, level = concerns(release), severity(release)
     embed = discord.Embed(
         title=_clip(release.get("title") or "Unnamed release", 256),
-        color=0xF39C12 if problems else 0x2ECC71,
+        color=COLORS[level],
     )
     covers = episode_text(release)
     if covers:
@@ -101,7 +173,9 @@ def release_embed(release: dict, replacing: bool = False) -> discord.Embed:
         embed.add_field(name="Tags", value=_clip(formats, 1024))
     if problems:
         embed.add_field(
-            name="⚠️ Possible problems", value=_clip("\n".join(f"• {p}" for p in problems), 1024), inline=False
+            name="🔴 Not recommended" if level == BAD else "⚠️ Possible problems",
+            value=_clip("\n".join(f"• {p}" for p in problems), 1024),
+            inline=False,
         )
     if replacing:
         embed.add_field(
@@ -141,8 +215,12 @@ class VersionPickerView(SafeView):
         return max(1, math.ceil(len(self.releases) / PAGE_SIZE))
 
     def summary(self) -> str:
-        good = sum(not concerns(r) for r in self.releases)
-        text = f"Found **{len(self.releases)}** versions, **{good}** without known problems."
+        levels = [severity(r) for r in self.releases]
+        text = f"Found **{len(levels)}** versions: " + ", ".join(
+            f"{ICONS[level]} {levels.count(level)} {name}"
+            for level, name in ((GOOD, "good"), (WARN, "with a warning"), (BAD, "not recommended"))
+            if level in levels
+        ) + "."
         if self.pages > 1:
             text += f" Page {self.page + 1} of {self.pages}."
         return text + " Pick one to see its details."
@@ -170,9 +248,9 @@ class VersionSelect(discord.ui.Select):
         options = [
             discord.SelectOption(
                 label=option_label(r),
-                description=_clip(r.get("title") or "Unnamed release", 100),
+                description=option_description(r),
                 value=str(i),
-                emoji="⚠️" if concerns(r) else "✅",
+                emoji=ICONS[severity(r)],
                 default=i == picker.selected,
             )
             for i, r in enumerate(picker.releases[start:start + PAGE_SIZE], start)

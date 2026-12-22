@@ -58,10 +58,53 @@ async def select(view, interaction, value):
 
 class TestDetails:
     def test_existing_file_is_not_a_concern(self):
-        r = release(rejections=[HAVE_FILE, "Not enough seeders: 0. Minimum seeders: 1"])
-        assert vp.concerns(r) == ["Not enough seeders: 0. Minimum seeders: 1"]
+        r = release(rejections=[
+            HAVE_FILE, "Unable to determine release group for the existing file", "Not enough seeders: 1. Minimum seeders: 2",
+        ])
+        assert vp.concerns(r) == ["Only 1 seeder(s)"]
         assert vp.replaces_file(r)
         assert not vp.replaces_file(release())
+
+    @pytest.mark.parametrize("extra,level,reasons", [
+        ({}, vp.GOOD, []),
+        ({"seeders": None}, vp.GOOD, []),  # Usenet has no seeders
+        ({"seeders": 0, "rejections": ["Not enough seeders: 0. Minimum seeders: 1"]},
+         vp.BAD, ["No seeders, may never finish"]),
+        ({"size": 25_000_000_000}, vp.GOOD, []),
+        ({"size": 61_200_000_000, "rejections": [
+            "Custom Formats  have score 0 below Movie's profile minimum 50", "Remux-1080p is not wanted in profile"]},
+         vp.BAD, ["Huge file (61.2 GB)", "Remux-1080p is turned off on this server"]),
+        ({"size": 61_200_000_000, "seasonNumber": 1, "fullSeason": True}, vp.GOOD, []),  # normal for a season
+        ({"size": 12_100_000_000, "rejections": ["Custom Formats  have score 0 below Movie's profile minimum 50"]},
+         vp.WARN, ["Bigger than the server prefers"]),
+        ({"rejections": ["Custom Formats  have score 0 below Series profile minimum 50"]},
+         vp.WARN, ["Not a format the server prefers"]),
+        ({"rejections": ["30.1 GB is larger than maximum allowed 11.8 GB (for Star Wars)"]},
+         vp.WARN, ["Over the server's 11.8 GB limit"]),
+        ({"rejections": ["Quality for release in queue already meets cutoff: Bluray-1080p v1"]},
+         vp.WARN, ["Another version is already downloading"]),
+        ({"rejections": ["English is wanted, but found French"]}, vp.WARN, ["Language is French, not English"]),
+        ({"rejections": ["Something new"], "avoid": "Replaced before"}, vp.WARN, ["Replaced before", "Something new"]),
+    ])
+    def test_warning_level_and_reasons(self, extra, level, reasons):
+        r = release(**extra)
+        assert vp.concerns(r) == reasons
+        assert vp.severity(r) == level
+        assert vp.release_embed(r).color.value == vp.COLORS[level]
+        assert ("🔴 Not recommended" in fields(vp.release_embed(r))) == (level == vp.BAD)
+
+    def test_reason_is_shown_in_the_list(self):
+        assert vp.option_description(release()) == "Movie.2024.Release.1"
+        assert vp.option_description(release(seeders=0)) == "No seeders, may never finish • Movie.2024.Release.1"
+        many = vp.option_description(release(rejections=["a", "b", "c", "d"], title="t" * 200))
+        assert many.startswith("a, b (+2 more) • ttt") and len(many) == 100
+
+    def test_red_goes_last(self):
+        red, yellow, green = release(1, seeders=0), release(2, rejections=["x"]), release(3, seeders=1)
+        view = vp.VersionPickerView(AsyncMock(), [red, yellow, green], "movie_status")
+        assert view.releases == [{**r, "avoid": None} for r in (green, yellow, red)]
+        assert [str(o.emoji) for o in child(view, vp.VersionSelect).options] == ["✅", "⚠️", "🔴"]
+        assert "✅ 1 good, ⚠️ 1 with a warning, 🔴 1 not recommended." in view.summary()
 
     def test_sorting(self):
         bad = release(1, rejections=["No seeders"])
