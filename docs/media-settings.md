@@ -1,6 +1,6 @@
-# Radarr and Sonarr settings
+# Radarr, Sonarr and Plex settings
 
-These live in Radarr and Sonarr, not in this repo, but they decide what gets downloaded and how the bot sorts and
+These live in Radarr, Sonarr and Plex, not in this repo, but they decide what gets downloaded and how the bot sorts and
 marks versions. This is how they were set on 2026-12-21. Space on the NAS is limited, so small files are preferred.
 
 ## Quality profiles
@@ -44,3 +44,19 @@ Both apps move replaced files to a recycle bin (`/movies/.recycle/` and `/tv/.re
 | ✅ | No known problems |
 | ⚠️ | Radarr or Sonarr has an objection, or someone replaced this version before |
 | 🔴 | No seeders, or a movie over 25 GB (`HUGE_MOVIE` in `version_picker.py`) |
+
+## Plex: copies for old TVs
+
+`/movie_optimize` and `/series_optimize` use Plex's Optimize feature to make an extra x264 copy. The original stays.
+
+| Choice | Copy | Space per hour of video |
+| --- | --- | --- |
+| Old TV | 1080p, 8 Mbps | about 3.7 GB |
+| Very old or slow TV | 720p, 4 Mbps | about 1.9 GB |
+
+- **Keep "Enable HEVC Optimization" off** (Plex > Settings > Transcoder). With it on, Plex makes x265 copies, which
+  many old TVs can't play. The bot warns when it is on.
+- If it was on while a copy was made, turn it off **and restart Plex**. Until a restart, Plex keeps making x265 for
+  the device types it used in the meantime (seen in Plex 1.43.5).
+- Plex's own presets, "Optimized for TV" and "Optimized for Mobile", also gave x265, so the bot doesn't use them.
+- Copies are stored in a `Plex Versions` folder next to the original. To remove one, use Plex > Settings > Optimized Versions.

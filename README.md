@@ -8,6 +8,7 @@ It can also use Plex and Transmission.
 | `/movie_add`, `/series_add` | Search for something and add it |
 | `/movie_status`, `/series_status` | Follow a download |
 | `/movie_versions`, `/series_versions` | See the available versions, and download or replace one |
+| `/movie_optimize`, `/series_optimize` | Make an extra copy that old TVs can play (needs Plex Pass) |
 | `/replacements` | Check on the versions you asked to replace |
 
 ## Run it locally
@@ -34,5 +35,5 @@ PYTHONPATH=src python -m pytest tests/ -v
 ## More
 
 - [Deploying to the NAS](docs/deployment.md): deploy, roll back, change settings, fix problems
-- [Radarr and Sonarr settings](docs/media-settings.md): quality order, size limits and what the marks mean
+- [Radarr, Sonarr and Plex settings](docs/media-settings.md): quality order, size limits, what the marks mean, and copies for old TVs
 - [AGENTS.md](AGENTS.md): how the code is organized
