@@ -8,12 +8,14 @@ Usage: scripts/deploy.sh [option]
 
   (no option)    Test, build, publish and deploy the current commit
   --check        Check the connection and show what is running; changes nothing
+  --backup       Back up the database and copy it to this computer; doesn't deploy
   --rollback     Go back to the version that ran before the last deploy
   --tag TAG      Deploy an image that was already built
   --setup-key    Install your SSH key on the NAS, so it stops asking for a password
   --yes          Don't ask for confirmation
 
 Settings go in scripts/deploy.env (copy scripts/deploy.env.example).
+Each deploy also copies the database backup to ~/slavarr-backups (BACKUP_DIR), keeping the newest 20.
 If the new version isn't healthy within 3 minutes, the old one is put back.
 USAGE
 }
@@ -26,6 +28,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --check) action=check ;;
     --rollback) action=rollback ;;
+    --backup) action=backup ;;
     --setup-key) action=setup ;;
     --tag) tag="${2:-}"; [ -n "$tag" ] || die "--tag needs a value"; shift ;;
     --yes) yes=1 ;;
@@ -69,10 +72,39 @@ fi
 # Runs a function from nas.sh on the NAS
 nas() { ssh "${ssh_opts[@]}" "$NAS_USER@$NAS_HOST" sh -s -- "$repo" "$@" < "$here/nas.sh"; }
 
+# Copies the backup the NAS just made to this computer. Never fails: a problem only prints a warning.
+copy_backup() (
+  dir="${BACKUP_DIR:-$HOME/slavarr-backups}"
+  part=""
+  trap '[ -z "$part" ] || rm -f "$part"' EXIT
+  set +e
+  umask 077
+  mkdir -p "$dir" || { echo "Warning: couldn't create $dir; no backup copy was made." >&2; exit 1; }
+  part="$(mktemp "$dir/.slavarr-partial.XXXXXX")" || { echo "Warning: can't write to $dir; no backup copy was made." >&2; exit 1; }
+  if nas send-backup > "$part" 2>/dev/null && [ -s "$part" ] && [ "$(head -c 15 "$part")" = "SQLite format 3" ]; then
+    name="slavarr-$(date +%Y-%m-%d-%H%M%S).db"
+    mv "$part" "$dir/$name" && part="" && echo "Backup copied to $dir/$name"
+  else
+    echo "Warning: couldn't copy the database backup to this computer. The deploy is not affected." >&2
+    exit 1
+  fi
+  # Keep the newest 20; only files named like our own are touched
+  ls -1 "$dir" | grep -E '^slavarr-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}\.db$' | sort -r | tail -n +21 \
+    | while IFS= read -r old; do rm -f -- "$dir/$old"; done
+  exit 0
+)
+
 say "Checking $NAS_HOST"
 current="$(nas current)" || die "Couldn't find the running bot on the NAS (see above)."
 nas status
 [ "$action" != check ] || exit 0
+
+if [ "$action" = backup ]; then
+  say "Backing up the database"
+  nas backup || true
+  copy_backup || true
+  exit 0
+fi
 
 if [ "$action" = rollback ]; then
   tag="$(nas previous)" || die "There is no earlier deploy to go back to."
@@ -123,5 +155,9 @@ if ! nas has "$image"; then
 fi
 
 say "Deploying"
-nas deploy "$tag" || die "The deploy failed."
+deployed=0
+nas deploy "$tag" && deployed=1
+# The deploy backed up the database first; copy it whether or not the new version stayed
+copy_backup || true
+[ "$deployed" = 1 ] || die "The deploy failed."
 say "Deployed $tag"

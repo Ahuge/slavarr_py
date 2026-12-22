@@ -5,7 +5,7 @@ It can also use Plex and Transmission.
 
 | Command | What it does |
 | --- | --- |
-| `/movie_add`, `/series_add` | Search for something and add it |
+| `/movie_add`, `/series_add` | Search for something and add it. The bot messages you when it's ready |
 | `/movie_status`, `/series_status` | Follow a download |
 | `/movie_versions`, `/series_versions` | See the available versions, and download or replace one |
 | `/movie_optimize`, `/series_optimize` | Make an extra copy that old TVs can play (needs Plex Pass) |
