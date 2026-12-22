@@ -7,7 +7,6 @@ then run their manual import, which does the swap. The bot itself never deletes 
 import logging
 from datetime import datetime, timedelta, timezone
 
-import discord
 from sqlalchemy import select
 
 from discord_app.db import Replacement
@@ -172,7 +171,7 @@ class Replacer:
             session.commit()
         if message:
             log.info("Replacement %s (%s): %s %s", job.id, job.title, job.state, job.detail)
-            await self._notify(job.user_id, message)
+            await self.bot.notify(job.user_id, message)
 
     async def _advance(self, job: Replacement) -> str | None:
         """Take one step. Returns a message for the user once the job is over."""
@@ -263,13 +262,6 @@ class Replacer:
         if state == "done":
             return f"✅ **{job.title}** was replaced with the version you picked. {detail}".strip()
         return f"❌ Couldn't replace **{job.title}**. {detail}"
-
-    async def _notify(self, user_id: int, message: str):
-        try:
-            user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
-            await user.send(message)
-        except discord.HTTPException as e:
-            log.warning("Could not send a direct message: %s", e)
 
     def recent(self, user_id: int, limit: int = 10) -> list[Replacement]:
         with self.bot.Session() as session:

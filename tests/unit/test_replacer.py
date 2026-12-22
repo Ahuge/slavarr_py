@@ -1,6 +1,7 @@
 """Tests for swapping a file, step by step, against fake Radarr and Sonarr servers."""
 import json
 from datetime import timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -9,6 +10,7 @@ import httpx
 import pytest
 
 import discord_app.replacer as rp
+from discord_app.discord_bot import SlavarrBot
 from discord_app.db import init_engine, make_session_factory
 from discord_app.services.radarr import RadarrClient
 from discord_app.services.sonarr import SonarrClient
@@ -90,6 +92,7 @@ class Harness:
             radarr=client, sonarr=client, Session=make_session_factory(init_engine(":memory:")),
             get_user=lambda _: self.user, fetch_user=AsyncMock(),
         )
+        self.bot.notify = partial(SlavarrBot.notify, self.bot)
         self.replacer = rp.Replacer(self.bot)
         self.service = service
         self.clock = rp.now()

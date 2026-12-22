@@ -10,6 +10,7 @@ from discord_app.services.plex import PlexClient
 from discord_app.services.sonarr import SonarrClient, SeriesResult
 
 from discord_app.services.transmission import TransmissionClient
+from discord_app.optimizer import Optimizer, OptimizeView, details_embed
 from discord_app.replacer import Replacer
 from discord_app.ui import SafeView, report_error
 from discord_app.version_picker import VersionPickerView, looks_like, quality_name, size_text
@@ -48,6 +49,7 @@ class SlavarrBot(commands.Bot):
         self.engine = init_engine(settings.db_path)
         self.Session = make_session_factory(self.engine)
         self.replacer = Replacer(self)
+        self.optimizer = Optimizer(self)
         self.discord_connected = False
         self.tree.error(self.on_command_failure)
 
@@ -56,6 +58,14 @@ class SlavarrBot(commands.Bot):
     ):
         log.error("Slash command failed", exc_info=error)
         await report_error(interaction)
+
+    async def notify(self, user_id: int, message: str):
+        """Send a direct message, if the user allows them."""
+        try:
+            user = self.get_user(user_id) or await self.fetch_user(user_id)
+            await user.send(message)
+        except discord.HTTPException as e:
+            log.warning("Could not send a direct message: %s", e)
 
     async def on_ready(self):
         self.discord_connected = True
@@ -77,8 +87,21 @@ class SlavarrBot(commands.Bot):
     async def before_replacement_loop(self):
         await self.wait_until_ready()
 
+    @tasks.loop(minutes=1)
+    async def optimize_loop(self):
+        try:
+            await self.optimizer.tick()
+        except Exception as e:
+            log.warning("Optimize check failed: %r", e)
+
+    @optimize_loop.before_loop
+    async def before_optimize_loop(self):
+        await self.wait_until_ready()
+
     async def setup_hook(self):
         self.replacement_loop.start()
+        if self.plex:
+            self.optimize_loop.start()
         # register slash commands globally
         await self.tree.sync()
         # Log invite URL
@@ -93,6 +116,7 @@ class SlavarrBot(commands.Bot):
     async def close(self):
         self.discord_connected = False
         self.replacement_loop.cancel()
+        self.optimize_loop.cancel()
         for service in (self.radarr, self.sonarr, self.plex, self.transmission):
             if service:
                 await service.close()
@@ -550,18 +574,29 @@ class ContentCommands(commands.Cog):
         embed.set_footer(text="Bad version? Use /series_versions to replace it.")
         await interaction.followup.send(embed=embed, ephemeral=True)
 
+    async def _find_movie(self, query: str) -> dict | None:
+        """The best match that is already in Radarr."""
+        for result in (await self.bot.radarr.search_movies(query))[:5]:
+            movie = await self.bot.radarr.get_movie_by_tmdb(result.tmdbId) if result.tmdbId else None
+            if movie:
+                return movie
+        return None
+
+    async def _find_series(self, query: str) -> dict | None:
+        """The best match that is already in Sonarr."""
+        for result in (await self.bot.sonarr.search_series(query))[:5]:
+            series = await self.bot.sonarr.get_series_by_tvdb_or_tmdb(result.tvdbId, result.tmdbId)
+            if series:
+                return series
+        return None
+
     @app_commands.command(
         name="movie_versions", description="Compare available versions of a movie and pick one to download"
     )
     @app_commands.describe(query="Movie title (must already be added)")
     async def movie_versions(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer(thinking=True, ephemeral=True)
-        movie = None
-        for result in (await self.bot.radarr.search_movies(query))[:5]:
-            if result.tmdbId:
-                movie = await self.bot.radarr.get_movie_by_tmdb(result.tmdbId)
-            if movie:
-                break
+        movie = await self._find_movie(query)
         if not movie:
             await interaction.followup.send("That movie isn't in Radarr yet. Add it with `/movie_add`.", ephemeral=True)
             return
@@ -614,11 +649,7 @@ class ContentCommands(commands.Cog):
             return
         await interaction.response.defer(thinking=True, ephemeral=True)
         sonarr = self.bot.sonarr
-        series = None
-        for result in (await sonarr.search_series(query))[:5]:
-            series = await sonarr.get_series_by_tvdb_or_tmdb(result.tvdbId, result.tmdbId)
-            if series:
-                break
+        series = await self._find_series(query)
         if not series:
             await interaction.followup.send("That show isn't in Sonarr yet. Add it with `/series_add`.", ephemeral=True)
             return
@@ -653,6 +684,57 @@ class ContentCommands(commands.Cog):
                 "avoid": await self.bot.replacer.releases_to_avoid("sonarr", series["id"], season, have),
             }
         await self._send_versions(interaction, sonarr, releases, title, "series_status", **options)
+
+    @app_commands.command(name="movie_optimize", description="Make an extra copy of a movie for an old TV")
+    @app_commands.describe(query="Movie title (must be in Plex)")
+    async def movie_optimize(self, interaction: discord.Interaction, query: str):
+        if not self.bot.plex:
+            await interaction.response.send_message("Plex is not configured.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        movie = await self._find_movie(query)
+        item = movie and await self.bot.plex.find_movie(
+            tmdb_id=movie.get("tmdbId"), imdb_id=movie.get("imdbId"), title=movie.get("title"), year=movie.get("year")
+        )
+        if not item:
+            await interaction.followup.send("That movie isn't in Plex yet.", ephemeral=True)
+            return
+        await self._send_optimize(interaction, item["ratingKey"], f"{movie.get('title')} ({movie.get('year')})")
+
+    @app_commands.command(name="series_optimize", description="Make an extra copy of an episode for an old TV")
+    @app_commands.describe(
+        query="Series title (must be in Plex)", season="Season number (0 for specials)", episode="Episode number"
+    )
+    async def series_optimize(
+        self,
+        interaction: discord.Interaction,
+        query: str,
+        season: app_commands.Range[int, 0],
+        episode: app_commands.Range[int, 1],
+    ):
+        if not (self.bot.plex and self.bot.sonarr):
+            await interaction.response.send_message("Plex or Sonarr is not configured.", ephemeral=True)
+            return
+        await interaction.response.defer(thinking=True, ephemeral=True)
+        series = await self._find_series(query)
+        show = series and await self.bot.plex.find_series(
+            tvdb_id=series.get("tvdbId"), tmdb_id=series.get("tmdbId"), title=series.get("title"), year=series.get("year")
+        )
+        if not show:
+            await interaction.followup.send("That show isn't in Plex yet.", ephemeral=True)
+            return
+        name = f"{series.get('title')}, S{season:02d}E{episode:02d}"
+        item = await self.bot.plex.find_episode(show["ratingKey"], season, episode)
+        if not item:
+            await interaction.followup.send(f"**{name}** isn't in Plex.", ephemeral=True)
+            return
+        await self._send_optimize(interaction, item["ratingKey"], name)
+
+    async def _send_optimize(self, interaction: discord.Interaction, rating_key: str, title: str):
+        video, _ = await self.bot.plex.get_video(rating_key)
+        embed = details_embed(title, video, await self.bot.plex.makes_x265_copies())
+        view = OptimizeView(self.bot.optimizer, rating_key, title, video)
+        await interaction.followup.send(embed=embed, view=view, ephemeral=True)
 
     @app_commands.command(name="replacements", description="Check on the versions you asked to replace")
     async def replacements(self, interaction: discord.Interaction):

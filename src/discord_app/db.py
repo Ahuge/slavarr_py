@@ -55,6 +55,23 @@ class Replacement(Base):
     missing_since: Mapped[datetime | None] = mapped_column(DateTime)
 
 
+class Optimization(Base):
+    """A request for Plex to make an extra copy that old TVs can play."""
+
+    __tablename__ = "optimizations"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer)
+    rating_key: Mapped[str] = mapped_column(String)  # Plex's id for the movie or episode
+    title: Mapped[str] = mapped_column(String)
+    target: Mapped[str] = mapped_column(String)
+    known_jobs: Mapped[list] = mapped_column(JSON)  # Plex jobs that existed before this one
+    job_id: Mapped[int | None] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime)  # UTC
+    state: Mapped[str] = mapped_column(String(16), default="active")  # active | done | failed
+    detail: Mapped[str] = mapped_column(String, default="")
+    missing_since: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 def init_engine(db_path: str):
     # sqlite file; for in-memory tests, use sqlite://
     engine = create_engine(
