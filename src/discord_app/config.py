@@ -65,3 +65,7 @@ def load_settings() -> Settings:
         transmission_user=os.getenv("TRANSMISSION_USER"),
         transmission_password=os.getenv("TRANSMISSION_PASSWORD"),
     )
+
+
+# Default timeout (seconds) for outbound HTTP calls to services.
+HTTP_TIMEOUT = 10.0

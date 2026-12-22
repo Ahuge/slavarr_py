@@ -1,3 +1,4 @@
+from discord_app.config import HTTP_TIMEOUT
 from typing import List, Dict, Any, Optional
 import httpx
 from datetime import datetime, timezone
@@ -17,7 +18,7 @@ class RadarrClient:
     def __init__(self, base_url: str, api_key: str):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        self._client = httpx.AsyncClient(timeout=10.0)
+        self._client = httpx.AsyncClient(timeout=HTTP_TIMEOUT)
 
     async def search_movies(self, term: str) -> List[MovieResult]:
         url = f"{self.base_url}/api/v3/movie/lookup"

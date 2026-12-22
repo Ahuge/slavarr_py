@@ -13,6 +13,11 @@ from discord_app.services.transmission import TransmissionClient
 
 log = logging.getLogger(__name__)
 
+# Discord view timeouts (seconds)
+VIEW_TIMEOUT = 60.0
+SELECT_VIEW_TIMEOUT = 120.0
+SEASON_VIEW_TIMEOUT = 180.0
+
 
 class SlavarrBot(commands.Bot):
     def __init__(self, settings: Settings, **kwargs):
@@ -106,7 +111,7 @@ class MovieSelectView(discord.ui.View):
         results: list[MovieResult],
         already: set[int],
         monitored: bool = True,
-        timeout: float | None = 60.0,
+        timeout: float | None = VIEW_TIMEOUT,
     ):
         super().__init__(timeout=timeout)
         self.results = results
@@ -143,7 +148,7 @@ class MovieSelectView(discord.ui.View):
 
 
 class QualityOnlyMovieView(discord.ui.View):
-    def __init__(self, tmdb_id: int, timeout: float | None = 120.0):
+    def __init__(self, tmdb_id: int, timeout: float | None = SELECT_VIEW_TIMEOUT):
         super().__init__(timeout=timeout)
         self.tmdb_id = tmdb_id
 
@@ -205,7 +210,7 @@ class SeriesSelectView(discord.ui.View):
         already_tvdb: set[int],
         already_tmdb: set[int],
         monitored: bool = True,
-        timeout: float | None = 60.0,
+        timeout: float | None = VIEW_TIMEOUT,
     ):
         super().__init__(timeout=timeout)
         self.results = results
@@ -255,7 +260,7 @@ class ContentCommands(commands.Cog):
                         if existing:
                             already.add(r.tmdbId)
                     except Exception:
-                        pass
+                        log.debug("Ignoring non-fatal error", exc_info=True)
                 # Plex check
                 if self.bot.plex and (r.tmdbId or r.imdbId):
                     try:
@@ -268,7 +273,7 @@ class ContentCommands(commands.Cog):
                         if in_plex and r.tmdbId:
                             plex_already.add(r.tmdbId)
                     except Exception:
-                        pass
+                        log.debug("Ignoring non-fatal error", exc_info=True)
             # Pass union for label; keep sets separate for messaging if you want later
             union = already.union(plex_already)
             view = MovieSelectView(results, union)
@@ -311,7 +316,7 @@ class ContentCommands(commands.Cog):
                         if tmdb_id:
                             already_tmdb.add(tmdb_id)
                 except Exception:
-                    pass
+                    log.debug("Ignoring non-fatal error", exc_info=True)
                 # Plex check
                 if self.bot.plex and (r.tvdbId or r.tmdbId):
                     try:
@@ -376,7 +381,7 @@ class ContentCommands(commands.Cog):
                 if t:
                     t_line = f"{self.bot.transmission.human_status(t)} | {(t.get('percentDone',0.0)*100):.1f}% | {t.get('rateDownload',0)} B/s | eta {t.get('eta','?')}"
             except Exception:
-                pass
+                log.debug("Ignoring non-fatal error", exc_info=True)
         color = 0x2ECC71 if downloaded else (0xF39C12 if q else 0x95A5A6)
         embed = discord.Embed(
             title=f"{movie.get('title')} ({movie.get('year')})", color=color
@@ -444,7 +449,7 @@ class ContentCommands(commands.Cog):
                         t_line = f"{self.bot.transmission.human_status(t)} | {(t.get('percentDone',0.0)*100):.1f}% | {t.get('rateDownload',0)} B/s | eta {t.get('eta','?')}"
                         break
                 except Exception:
-                    pass
+                    log.debug("Ignoring non-fatal error", exc_info=True)
         pct = stats.get("percentOfEpisodes") or 0
         color = 0x2ECC71 if pct >= 99.9 else (0xF39C12 if q_for_series else 0x95A5A6)
         embed = discord.Embed(title=series.get("title"), color=color)
@@ -479,7 +484,7 @@ class SeriesAddWizardView(discord.ui.View):
     If the series exists, we update monitored seasons and optionally profile;
     if new, we add with only the selected seasons monitored.
     """
-    def __init__(self, tvdb_id: int | None, tmdb_id: int | None, profiles: list[dict], seasons_source: list[dict], season_counts: dict[int, dict], existing_id: int | None, timeout: float | None = 180.0):
+    def __init__(self, tvdb_id: int | None, tmdb_id: int | None, profiles: list[dict], seasons_source: list[dict], season_counts: dict[int, dict], existing_id: int | None, timeout: float | None = SEASON_VIEW_TIMEOUT):
         super().__init__(timeout=timeout)
         self.tvdb_id = tvdb_id
         self.tmdb_id = tmdb_id
@@ -556,7 +561,7 @@ class ConfirmSeriesAddButton(discord.ui.Button):
                     try:
                         await bot.sonarr.season_search(view.existing_id, sn)
                     except Exception:
-                        pass
+                        log.debug("Ignoring non-fatal error", exc_info=True)
                 await interaction.followup.send("✅ Series updated with selected seasons and profile.", ephemeral=True)
             else:
                 # New add with selected seasons monitored only
@@ -629,7 +634,7 @@ async def _render_movie_embed(bot: "SlavarrBot", movie_id: int) -> tuple[discord
                 t_eta = t.get("eta","?")
                 t_details = f"{bot.transmission.human_status(t)} • {t_pct:.1f}% • {t_rate} B/s • eta {t_eta}"
         except Exception:
-            pass
+            log.debug("Ignoring non-fatal error", exc_info=True)
     color = 0x2ecc71 if downloaded else (0xf39c12 if q else 0x95a5a6)
     emb = discord.Embed(title=title, color=color)
     poster = _first_poster(movie)
@@ -686,7 +691,7 @@ async def _render_series_embed(bot: "SlavarrBot", series_id: int) -> tuple[disco
                             t_details = f"{bot.transmission.human_status(t)} • {t_pct:.1f}% • {t_rate} B/s • eta {t_eta}"
                             break
                     except Exception:
-                        pass
+                        log.debug("Ignoring non-fatal error", exc_info=True)
         emb.add_field(name="State", value="⬇️ Downloading", inline=True)
         if t_details:
             emb.add_field(name="Transmission", value=t_details, inline=False)
@@ -711,7 +716,7 @@ class TrackMovieView(discord.ui.View):
             # When view times out, do nothing (components will disable automatically in Discord)
             pass
         except Exception:
-            pass
+            log.debug("Ignoring non-fatal error", exc_info=True)
 
     async def start_auto_update(self, interaction: discord.Interaction, message: discord.Message,
                                 interval_sec: int = 10, max_iters: int = 30):
@@ -748,7 +753,7 @@ class RefreshMovieButton(discord.ui.Button):
             try:
                 await interaction.followup.edit_message(view._message_id, embed=emb, view=view)
             except Exception:
-                pass
+                log.debug("Ignoring non-fatal error", exc_info=True)
         else:
             await interaction.followup.send(embed=emb, ephemeral=True)
 
@@ -810,7 +815,7 @@ class RefreshSeriesButton(discord.ui.Button):
             try:
                 await interaction.followup.edit_message(view._message_id, embed=emb, view=view)
             except Exception:
-                pass
+                log.debug("Ignoring non-fatal error", exc_info=True)
         else:
             await interaction.followup.send(embed=emb, ephemeral=True)
 
@@ -824,7 +829,7 @@ async def create_bot(settings: Settings) -> SlavarrBot:
 
 class QualityOnlySeriesView(discord.ui.View):
     def __init__(
-        self, tvdb_id: int | None, tmdb_id: int | None, timeout: float | None = 120.0
+        self, tvdb_id: int | None, tmdb_id: int | None, timeout: float | None = SELECT_VIEW_TIMEOUT
     ):
         super().__init__(timeout=timeout)
         self.tvdb_id = tvdb_id

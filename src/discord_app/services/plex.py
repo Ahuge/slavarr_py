@@ -1,3 +1,4 @@
+from discord_app.config import HTTP_TIMEOUT
 from typing import Optional, List
 import httpx
 import xml.etree.ElementTree as ET
@@ -15,7 +16,7 @@ class PlexClient:
         self.token = token
         self.movies_section_id = movies_section_id
         self.shows_section_id = shows_section_id
-        self._client = httpx.AsyncClient(timeout=10.0)
+        self._client = httpx.AsyncClient(timeout=HTTP_TIMEOUT)
 
     def _auth_params(self):
         return {"X-Plex-Token": self.token}
