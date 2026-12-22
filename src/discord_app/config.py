@@ -2,6 +2,10 @@ from pydantic import BaseModel
 import os
 
 
+# Default timeout (seconds) for outbound HTTP calls to services.
+HTTP_TIMEOUT = 30.0
+
+
 class Settings(BaseModel):
     plex_url: str | None = None
     plex_token: str | None = None
