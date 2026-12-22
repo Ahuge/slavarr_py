@@ -1,20 +1,90 @@
-from fastapi import FastAPI, Request
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request, HTTPException, Header
+from fastapi.responses import JSONResponse
 import logging
+from typing import Optional
 
-app = FastAPI()
 log = logging.getLogger(__name__)
+
+VALID_API_KEYS: set[str] = set()
+
+def set_api_keys(radarr_key: str, sonarr_key: str):
+    if radarr_key:
+        VALID_API_KEYS.add(radarr_key)
+    if sonarr_key:
+        VALID_API_KEYS.add(sonarr_key)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    from discord_app.config import load_settings
+    settings = load_settings()
+    set_api_keys(settings.radarr_api_key, settings.sonarr_api_key)
+    log.info("Webhook API keys loaded")
+    yield
+
+
+def verify_api_key(x_api_key: Optional[str]) -> bool:
+    if not x_api_key:
+        return False
+    return x_api_key in VALID_API_KEYS
+
+
+def get_event_description(event_type: str, source: str, data: dict) -> str:
+    """Build human-readable event description."""
+    item = data.get("movie") or data.get("series") or {}
+    title = item.get("title") or data.get("title") or "Unknown"
+    
+    if event_type in ("grab", "download", "upgrade"):
+        return f"{source}: {title} - {event_type.title()}"
+    elif event_type == "health":
+        return f"{source}: {title} - Health warning"
+    elif event_type == "missing":
+        return f"{source}: {title} - Missing"
+    elif event_type == "wanted":
+        return f"{source}: {title} - Wanted"
+    elif event_type == "rename":
+        return f"{source}: {title} - Renamed"
+    else:
+        return f"{source}: {title} - {event_type}"
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+# Set by main.py; reports whether the bot is connected to Discord
+app.state.discord_connected = lambda: False
 
 
 @app.get("/healthz")
 async def healthz():
+    if not app.state.discord_connected():
+        return JSONResponse({"ok": False, "discord": "disconnected"}, status_code=503)
     return {"ok": True}
 
 
 @app.post("/")
-async def receive_webhook(req: Request):
-    # Radarr/Sonarr webhook payloads differ; accept any JSON and log for now
-    payload = await req.json()
+async def receive_webhook(
+    req: Request,
+    x_api_key: Optional[str] = Header(None, alias="X-Api-Key"),
+):
+    if not verify_api_key(x_api_key):
+        raise HTTPException(status_code=401, detail="Invalid API key")
+    
+    try:
+        payload = await req.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    
     event_type = payload.get("eventType") or payload.get("event") or "unknown"
-    log.info("Received webhook event: %s", event_type)
-    # TODO: normalize and notify subscribed users via Discord DM or channel
+    
+    # Radarr and Sonarr share event names, so tell them apart by the payload
+    source = "Radarr" if "movie" in payload else "Sonarr" if "series" in payload else "Unknown"
+    desc = get_event_description(event_type.lower(), source, payload)
+    log.info("Webhook event: %s - %s", event_type, desc)
+    
+    # TODO: Implement user notifications
+    # - Query User table for subscribers
+    # - Send Discord DM or post to channel based on user preferences
+    
     return {"received": True, "event": event_type}
