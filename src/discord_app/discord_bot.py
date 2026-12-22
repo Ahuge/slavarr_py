@@ -123,23 +123,60 @@ class MovieSelectView(discord.ui.View):
                 "ℹ️ That movie is already in Radarr.", ephemeral=True
             )
             return
-        # try:
-        #     data = await bot.radarr.add_movie(tmdb_id, monitored=bot.settings.radarr_monitor)
-        #     title = data.get("title") or "Movie"
-        #     await interaction.followup.send(f"✅ Added **{title}** (tmdb:{tmdb_id}) to Radarr.", ephemeral=True)
-        # except Exception as e:
-        #     log.exception("Failed to add movie: %s", e)
-        #     await interaction.followup.send("❌ Failed to add the selected movie (it might already exist or Radarr refused).", ephemeral=True)
-        # Start quality selection flow (no root folder prompt)
-        view = QualityOnlyMovieView(tmdb_id)
-        # First response already deferred; send a followup with components
+        # Start content type + quality selection flow
         profiles = await bot.radarr.list_quality_profiles()
-        select = QualitySelect(profiles, kind="movie", payload={"tmdb_id": tmdb_id})
-        view.clear_items()
-        view.add_item(select)
+        
+        # Create a combined view with content type first, then quality
+        view = MovieContentTypeView(tmdb_id, profiles)
         await interaction.followup.send(
-            "Pick a quality profile:", view=view, ephemeral=True
+            "Select content type and quality profile:",
+            view=view,
+            ephemeral=True
         )
+
+
+class ContentTypeSelect(discord.ui.Select):
+    """Select content type: Regular or Family"""
+    def __init__(self, kind: str):
+        options = [
+            discord.SelectOption(label="Regular", value="regular", emoji="🎬"),
+            discord.SelectOption(label="Family", value="family", emoji="👶"),
+        ]
+        super().__init__(
+            placeholder="Regular or Family content?",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+        self.kind = kind
+
+    async def callback(self, interaction: discord.Interaction):
+        view: MovieContentTypeView | SeriesContentTypeView = self.view
+        view.content_type = self.values[0]
+        await interaction.response.defer(ephemeral=True)
+        await interaction.followup.send(
+            f"Content type set to **{'Regular' if self.values[0] == 'regular' else 'Family'}**. Now pick a quality profile.",
+            ephemeral=True
+        )
+
+
+class MovieContentTypeView(discord.ui.View):
+    def __init__(self, tmdb_id: int, profiles: list[dict], timeout: float | None = 120.0):
+        super().__init__(timeout=timeout)
+        self.tmdb_id = tmdb_id
+        self.content_type = "regular"  # default
+        self.add_item(ContentTypeSelect("movie"))
+        self.add_item(QualitySelect(profiles, kind="movie", payload={"tmdb_id": tmdb_id}))
+
+
+class SeriesContentTypeView(discord.ui.View):
+    def __init__(self, tvdb_id: int | None, tmdb_id: int | None, profiles: list[dict], timeout: float | None = 180.0):
+        super().__init__(timeout=timeout)
+        self.tvdb_id = tvdb_id
+        self.tmdb_id = tmdb_id
+        self.content_type = "regular"  # default
+        self.add_item(ContentTypeSelect("series"))
+        self.add_item(SeriesQualitySelect(profiles))
 
 
 class QualityOnlyMovieView(discord.ui.View):
@@ -225,9 +262,13 @@ class SeriesSelectView(discord.ui.View):
         # Gather base season list from lookup (for new) and per-season file counts if it already exists
         lookup = await bot.sonarr.series_lookup(tvdb_id, tmdb_id)
         existing = await bot.sonarr.get_series_by_tvdb_or_tmdb(tvdb_id, tmdb_id)
-        existing_counts = await bot.sonarr.season_file_counts(existing["id"]) if existing else {}
+        log.info(f"Series lookup: tvdb={tvdb_id}, tmdb={tmdb_id}, existing_id={existing.get('id') if existing else None}")
+        existing_counts = await bot.sonarr.season_file_counts(existing["id"]) if existing and existing.get("id") else {}
         seasons_source = (existing.get("seasons") if existing else (lookup.get("seasons") if lookup else [])) or []
-        view = SeriesAddWizardView(tvdb_id, tmdb_id, profiles, seasons_source, existing_counts, existing_id=(existing["id"] if existing else None))
+        log.info(f"Seasons source: {[(s.get('seasonNumber'), s.get('monitored')) for s in seasons_source]}")
+        is_new = existing is None
+        log.info(f"Is new series: {is_new}")
+        view = SeriesAddWizardView(tvdb_id, tmdb_id, profiles, seasons_source, existing_counts, existing_id=(existing["id"] if existing else None), is_new_series=is_new)
         await interaction.followup.send("Pick a quality profile and the seasons you want:", view=view, ephemeral=True)
 
 
@@ -387,9 +428,10 @@ class ContentCommands(commands.Cog):
         embed.add_field(name="State", value=state, inline=False)
         if q:
             pct = None
-            if q.get("size"):
+            size = q.get("size") or 0
+            if size > 0:
                 try:
-                    pct = 100 * (1 - (q.get("sizeleft", 0) / q.get("size", 1)))
+                    pct = 100 * (1 - (q.get("sizeleft", 0) / size))
                 except Exception:
                     pct = None
             qline = f"{q.get('status','queue')}"
@@ -456,11 +498,10 @@ class ContentCommands(commands.Cog):
         if q_for_series:
             first = q_for_series[0]
             pct_q = None
-            if first.get("size"):
+            size = first.get("size") or 0
+            if size > 0:
                 try:
-                    pct_q = 100 * (
-                        1 - (first.get("sizeleft", 0) / first.get("size", 1))
-                    )
+                    pct_q = 100 * (1 - (first.get("sizeleft", 0) / size))
                 except Exception:
                     pct_q = None
             qline = f"{first.get('status','queue')}"
@@ -475,11 +516,11 @@ class ContentCommands(commands.Cog):
 
 class SeriesAddWizardView(discord.ui.View):
     """
-    Combined UI: choose quality profile + one or more seasons, then confirm.
+    Combined UI: choose content type + quality profile + one or more seasons, then confirm.
     If the series exists, we update monitored seasons and optionally profile;
     if new, we add with only the selected seasons monitored.
     """
-    def __init__(self, tvdb_id: int | None, tmdb_id: int | None, profiles: list[dict], seasons_source: list[dict], season_counts: dict[int, dict], existing_id: int | None, timeout: float | None = 180.0):
+    def __init__(self, tvdb_id: int | None, tmdb_id: int | None, profiles: list[dict], seasons_source: list[dict], season_counts: dict[int, dict], existing_id: int | None, is_new_series: bool = False, timeout: float | None = 180.0):
         super().__init__(timeout=timeout)
         self.tvdb_id = tvdb_id
         self.tmdb_id = tmdb_id
@@ -487,10 +528,13 @@ class SeriesAddWizardView(discord.ui.View):
         self.seasons_source = seasons_source
         self.season_counts = season_counts
         self.existing_id = existing_id
+        self.is_new_series = is_new_series
         self.selected_quality_id: int | None = None
         self.selected_seasons: set[int] = set()
+        self.content_type = "regular"  # default
+        self.add_item(ContentTypeSelect("series"))
         self.add_item(SeriesQualitySelect(profiles))
-        self.add_item(SeasonMultiSelect(seasons_source, season_counts))
+        self.add_item(SeasonMultiSelect(seasons_source, season_counts, is_new_series))
         self.add_item(ConfirmSeriesAddButton())
 
 class SeriesQualitySelect(discord.ui.Select):
@@ -508,16 +552,21 @@ class SeasonMultiSelect(discord.ui.Select):
     """
     Multiselect of seasons; labels show how many episodes already have files.
     """
-    def __init__(self, seasons_source: list[dict], season_counts: dict[int, dict]):
+    def __init__(self, seasons_source: list[dict], season_counts: dict[int, dict], is_new_series: bool = False):
         opts: list[discord.SelectOption] = []
         for s in seasons_source:
             num = s.get("seasonNumber")
             if num is None:
                 continue
-            counts = season_counts.get(num, {"total": 0, "have": 0})
-            total, have = counts.get("total", 0), counts.get("have", 0)
-            status = "✅" if total and have >= total else ("➖" if have > 0 else "○")
-            label = f"Season {num}  {status}  ({have}/{total} eps)"
+            if is_new_series:
+                # Don't show counts for new series (we don't know yet)
+                status = "○"
+                label = f"Season {num}  {status}"
+            else:
+                counts = season_counts.get(num, {"total": 0, "have": 0})
+                total, have = counts.get("total", 0), counts.get("have", 0)
+                status = "✅" if total and have >= total else ("➖" if have > 0 else "○")
+                label = f"Season {num}  {status}  ({have}/{total} eps)"
             opts.append(discord.SelectOption(label=label[:100], value=str(num)))
         placeholder = "Select one or more seasons…"
         super().__init__(placeholder=placeholder, min_values=1 if opts else 0, max_values=min(25, len(opts) or 1), options=opts or [discord.SelectOption(label="No seasons", value="")])
@@ -560,11 +609,16 @@ class ConfirmSeriesAddButton(discord.ui.Button):
                 await interaction.followup.send("✅ Series updated with selected seasons and profile.", ephemeral=True)
             else:
                 # New add with selected seasons monitored only
+                content_type = getattr(view, "content_type", "regular")
+                root_folder = (
+                    bot.settings.sonarr_root_folder_family if content_type == "family"
+                    else bot.settings.sonarr_root_folder
+                )
                 data = await bot.sonarr.add_series(
                     tvdb_id=view.tvdb_id,
                     tmdb_id=view.tmdb_id,
                     quality_profile_id=view.selected_quality_id,
-                    root_folder_path=bot.settings.sonarr_root_folder,
+                    root_folder_path=root_folder,
                     monitored=True,
                     seasons_override=seasons_override,
                 )
@@ -613,11 +667,13 @@ async def _render_movie_embed(bot: "SlavarrBot", movie_id: int) -> tuple[discord
     q = bot.radarr.summarize_queue_progress(await bot.radarr.get_queue(), movie_id)
     pct = None
     eta = None
-    if q and q.get("size"):
-        try:
-            pct = 100 * (1 - (q.get("sizeleft",0)/q.get("size",1)))
-        except Exception:
-            pct = None
+    if q:
+        size = q.get("size") or 0
+        if size > 0:
+            try:
+                pct = 100 * (1 - (q.get("sizeleft", 0) / size))
+            except Exception:
+                pct = None
         eta = q.get("timeleft")
     t_details = None
     if q and bot.transmission and q.get("downloadId"):
@@ -642,7 +698,8 @@ async def _render_movie_embed(bot: "SlavarrBot", movie_id: int) -> tuple[discord
         bar = _progress_bar(pct)
         eta_txt = f" • ETA {eta}" if eta else ""
         emb.add_field(name="State", value="⬇️ Downloading", inline=True)
-        emb.add_field(name="Progress", value=f"`{bar}` {pct:.1f if pct is not None else 0:.1f}％{eta_txt}", inline=False)
+        pct_str = f"{pct:.1f}" if pct is not None else "0.0"
+        emb.add_field(name="Progress", value=f"`{bar}` {pct_str}%{eta_txt}", inline=False)
         if t_details:
             emb.add_field(name="Transmission", value=t_details, inline=False)
         return emb, False
@@ -853,13 +910,22 @@ class QualitySelect(discord.ui.Select):
         qid_s, qlabel = raw.split("|", 1)
         qid = int(qid_s)
         await interaction.response.defer(thinking=True, ephemeral=True)
+        
+        # Get root folder based on content type
+        view = self.view
+        content_type = getattr(view, "content_type", "regular")
+        root_folder = (
+            bot.settings.radarr_root_folder_family if content_type == "family" 
+            else bot.settings.radarr_root_folder
+        )
+        
         try:
             if self.kind == "movie":
                 tmdb_id = self.payload["tmdb_id"]
                 data = await bot.radarr.add_movie(
                     tmdb_id=tmdb_id,
                     quality_profile_id=qid,
-                    root_folder_path=bot.settings.radarr_root_folder,
+                    root_folder_path=root_folder,
                     monitored=bot.settings.radarr_monitor,
                 )
                 title = data.get("title") or "Movie"
@@ -875,11 +941,16 @@ class QualitySelect(discord.ui.Select):
             else:
                 tvdb_id = self.payload.get("tvdb_id")
                 tmdb_id = self.payload.get("tmdb_id")
+                content_type = getattr(self.view, "content_type", "regular")
+                root_folder = (
+                    bot.settings.sonarr_root_folder_family if content_type == "family"
+                    else bot.settings.sonarr_root_folder
+                )
                 data = await bot.sonarr.add_series(
                     tvdb_id=tvdb_id,
                     tmdb_id=tmdb_id,
                     quality_profile_id=qid,
-                    root_folder_path=bot.settings.sonarr_root_folder,
+                    root_folder_path=root_folder,
                     monitored=bot.settings.sonarr_monitor
                     if hasattr(bot.settings, "sonarr_monitor")
                     else True,
