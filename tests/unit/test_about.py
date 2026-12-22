@@ -84,7 +84,9 @@ class TestReleaseMessage:
         await bot.on_ready()
         await bot.on_ready()
         bot.channel.send.assert_awaited_once()
-        assert "/movie_versions" in text(bot.channel.send.call_args.kwargs["embed"])
+        call = bot.channel.send.call_args
+        assert "/movie_versions" in text(call.kwargs["embed"])
+        assert call.args[0] == "@everyone" and call.kwargs["allowed_mentions"].everyone
 
     async def test_next_release_is_posted(self, bot):
         await bot.on_ready()
