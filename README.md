@@ -10,6 +10,7 @@ It can also use Plex and Transmission.
 | `/movie_versions`, `/series_versions` | See the available versions, and download or replace one |
 | `/movie_optimize`, `/series_optimize` | Make an extra copy that old TVs can play (needs Plex Pass) |
 | `/replacements` | Check on the versions you asked to replace |
+| `/feedback` | Send text and images, which become a GitHub issue |
 
 ## Run it locally
 

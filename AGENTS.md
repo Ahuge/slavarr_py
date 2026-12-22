@@ -22,9 +22,9 @@ No linter or typechecker configured.
 
 ## Architecture
 - `src/discord_app/main.py` – entry point; runs Discord bot + uvicorn concurrently via `asyncio.gather`
-- `src/discord_app/discord_bot.py` – `SlavarrBot` class, all slash commands (`/movie_add`, `/series_add`, `/movie_status`, `/series_status`, `/movie_versions`, `/series_versions`, `/movie_optimize`, `/series_optimize`, `/replacements`), add flows, and tracking loops
-- `src/discord_app/version_picker.py` – browse and grab releases; `src/discord_app/replacer.py` – swaps an existing file for another version using Radarr/Sonarr manual import (the bot never deletes files); `src/discord_app/optimizer.py` – asks Plex to make x264 copies for old TVs, one at a time; `src/discord_app/ui.py` – shared `SafeView` base (use it for every view)
-- `src/discord_app/services/` – `radarr.py`, `sonarr.py`, `plex.py`, `transmission.py` (async HTTP clients)
+- `src/discord_app/discord_bot.py` – `SlavarrBot` class, all slash commands (`/movie_add`, `/series_add`, `/movie_status`, `/series_status`, `/movie_versions`, `/series_versions`, `/movie_optimize`, `/series_optimize`, `/replacements`, `/feedback`), add flows, and tracking loops
+- `src/discord_app/version_picker.py` – browse and grab releases; `src/discord_app/replacer.py` – swaps an existing file for another version using Radarr/Sonarr manual import (the bot never deletes files); `src/discord_app/optimizer.py` – asks Plex to make x264 copies for old TVs, one at a time; `src/discord_app/feedback.py` – the `/feedback` form, which becomes a public GitHub issue (never put Discord names in it); `src/discord_app/ui.py` – shared `SafeView` base (use it for every view)
+- `src/discord_app/services/` – `radarr.py`, `sonarr.py`, `plex.py`, `transmission.py`, `github.py` (async HTTP clients)
 - `src/discord_app/webhook.py` – FastAPI app with `/healthz` (GET) and `/` (POST for Radarr/Sonarr events)
 - `src/discord_app/db.py` – SQLAlchemy SQLite with `User`, `UserEvent`, `Replacement` and `Optimization` tables
 - `src/discord_app/config.py` – Pydantic `Settings`; loads env via `python-dotenv`

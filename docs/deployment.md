@@ -87,3 +87,12 @@ Logs: Container Station, or `docker logs --tail 50 slavarr-slavarr-1` over SSH, 
 
 Build with the script, or from `git archive`, never from a folder that holds a `.env` file. Anyone who can download
 an image can read every file in it.
+
+## Feedback to GitHub
+
+`/feedback` needs `GITHUB_REPO` (`owner/name`) and `GITHUB_TOKEN` in the NAS `.env`. Create a
+[fine-grained token](https://github.com/settings/personal-access-tokens/new) that can only access this repository, with
+**Issues** and **Contents** set to read and write. Contents is for images, which are stored on the `feedback-images`
+branch. The token expires on the date you choose; after that, `/feedback` says GitHub didn't accept the message.
+
+Issues are public and don't say who sent them. To find out, search the bot's log for `Feedback #<issue number>`.

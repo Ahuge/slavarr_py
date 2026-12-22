@@ -6,10 +6,12 @@ from discord.ext import commands, tasks
 from discord_app.config import Settings
 from discord_app.db import init_engine, make_session_factory, User
 from discord_app.services.radarr import RadarrClient, MovieResult
+from discord_app.services.github import GitHubClient
 from discord_app.services.plex import PlexClient
 from discord_app.services.sonarr import SonarrClient, SeriesResult
 
 from discord_app.services.transmission import TransmissionClient
+from discord_app.feedback import FeedbackModal, FeedbackSender
 from discord_app.optimizer import Optimizer, OptimizeView, details_embed
 from discord_app.replacer import Replacer
 from discord_app.ui import SafeView, report_error
@@ -50,6 +52,12 @@ class SlavarrBot(commands.Bot):
         self.Session = make_session_factory(self.engine)
         self.replacer = Replacer(self)
         self.optimizer = Optimizer(self)
+        self.github = (
+            GitHubClient(settings.github_token, settings.github_repo)
+            if settings.github_token and settings.github_repo
+            else None
+        )
+        self.feedback = FeedbackSender(self.github) if self.github else None
         self.discord_connected = False
         self.tree.error(self.on_command_failure)
 
@@ -117,7 +125,7 @@ class SlavarrBot(commands.Bot):
         self.discord_connected = False
         self.replacement_loop.cancel()
         self.optimize_loop.cancel()
-        for service in (self.radarr, self.sonarr, self.plex, self.transmission):
+        for service in (self.radarr, self.sonarr, self.plex, self.transmission, self.github):
             if service:
                 await service.close()
         await super().close()
@@ -735,6 +743,15 @@ class ContentCommands(commands.Cog):
         embed = details_embed(title, video, await self.bot.plex.makes_x265_copies())
         view = OptimizeView(self.bot.optimizer, rating_key, title, video)
         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+
+    @app_commands.command(name="feedback", description="Send an idea or report a problem")
+    async def feedback(self, interaction: discord.Interaction):
+        if not self.bot.feedback:
+            await interaction.response.send_message("Feedback is not set up yet.", ephemeral=True)
+        elif not self.bot.feedback.allowed(interaction.user.id):
+            await interaction.response.send_message("That's a lot of feedback! Please try again in an hour.", ephemeral=True)
+        else:
+            await interaction.response.send_modal(FeedbackModal(self.bot.feedback))
 
     @app_commands.command(name="replacements", description="Check on the versions you asked to replace")
     async def replacements(self, interaction: discord.Interaction):

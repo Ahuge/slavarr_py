@@ -27,6 +27,8 @@ class Settings(BaseModel):
     transmission_url: str | None = None
     transmission_user: str | None = None
     transmission_password: str | None = None
+    github_repo: str | None = None
+    github_token: str | None = None
 
 
 def load_settings() -> Settings:
@@ -76,6 +78,8 @@ def load_settings() -> Settings:
         transmission_url=os.getenv("TRANSMISSION_URL"),
         transmission_user=os.getenv("TRANSMISSION_USER"),
         transmission_password=os.getenv("TRANSMISSION_PASSWORD"),
+        github_repo=os.getenv("GITHUB_REPO"),
+        github_token=os.getenv("GITHUB_TOKEN"),
     )
     
     # Debug logging
