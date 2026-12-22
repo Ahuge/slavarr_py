@@ -1,3 +1,4 @@
+from discord_app.config import HTTP_TIMEOUT
 from typing import List, Dict, Any
 import httpx
 import logging
@@ -21,7 +22,7 @@ class SonarrClient:
     def __init__(self, base_url: str, api_key: str):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        self._client = httpx.AsyncClient(timeout=30.0)
+        self._client = httpx.AsyncClient(timeout=HTTP_TIMEOUT)
         log.info(f"SonarrClient initialized: base_url={self.base_url}")
 
     async def series_lookup(self, tvdb_id: int | None, tmdb_id: int | None) -> dict | None:
@@ -113,21 +114,23 @@ class SonarrClient:
         return None
 
     async def get_queue(self) -> list[dict]:
-        """Get current download queue; tolerate either {records:[...]} or raw list."""
+        """Get the whole download queue (the default page is only 10 items); tolerate either {records:[...]} or raw list."""
         url = f"{self.base_url}/api/v3/queue"
         headers = {"X-Api-Key": self.api_key}
-        r = await self._client.get(url, headers=headers)
+        r = await self._client.get(url, headers=headers, params={"pageSize": 1000})
         r.raise_for_status()
         data = r.json()
         return data.get("records", data) if isinstance(data, dict) else data
 
     async def get_history_for_series(
-        self, series_id: int, page_size: int = 10
+        self, series_id: int, page_size: int = 10, season_number: int | None = None
     ) -> list[dict]:
         """Recent history for a given series id."""
         url = f"{self.base_url}/api/v3/history/series"
         headers = {"X-Api-Key": self.api_key}
         params = {"seriesId": series_id, "pageSize": page_size, "includeSeries": "true"}
+        if season_number is not None:
+            params["seasonNumber"] = season_number
         r = await self._client.get(url, headers=headers, params=params)
         r.raise_for_status()
         data = r.json()
@@ -227,10 +230,18 @@ class SonarrClient:
         return candidates[0]
 
     async def get_releases_for_episode(self, episode_id: int) -> list[dict]:
-        url = f"{self.base_url}/api/v3/release"
-        headers = {"X-Api-Key": self.api_key}
+        return await self._search_releases(episodeId=episode_id)
+
+    async def get_releases_for_season(self, series_id: int, season_number: int) -> list[dict]:
+        return await self._search_releases(seriesId=series_id, seasonNumber=season_number)
+
+    async def _search_releases(self, **params) -> list[dict]:
+        """Search the indexers. This can take a while."""
         r = await self._client.get(
-            url, headers=headers, params={"episodeId": episode_id}
+            f"{self.base_url}/api/v3/release",
+            headers={"X-Api-Key": self.api_key},
+            params=params,
+            timeout=120.0,
         )
         r.raise_for_status()
         data = r.json()
@@ -354,6 +365,57 @@ class SonarrClient:
                 if items:
                     return items[0]
         return None
+
+    async def current_files(self, series_id: int) -> dict[int, int]:
+        """Map episode ids to their current file ids, for episodes that have one."""
+        return {e["id"]: e["episodeFileId"] for e in await self.get_episode_list(series_id) if e.get("episodeFileId")}
+
+    async def get_command(self, command_id: int) -> dict | None:
+        r = await self._client.get(
+            f"{self.base_url}/api/v3/command/{command_id}", headers={"X-Api-Key": self.api_key}
+        )
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        return r.json()
+
+    async def preview_import(self, download_id: str) -> list[dict]:
+        """List a finished download's files, with any objections to importing them."""
+        r = await self._client.get(
+            f"{self.base_url}/api/v3/manualimport",
+            headers={"X-Api-Key": self.api_key},
+            params={"downloadId": download_id, "filterExistingFiles": "false"},
+            timeout=120.0,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    async def import_files(self, files: list[dict], download_id: str) -> dict:
+        """Import files from preview_import, replacing any existing ones. Returns the command."""
+        payload = {
+            "name": "ManualImport",
+            "importMode": "auto",
+            "files": [
+                {
+                    "path": f["path"],
+                    "folderName": f.get("folderName") or "",
+                    "seriesId": f["series"]["id"],
+                    "episodeIds": [e["id"] for e in f["episodes"]],
+                    "releaseType": f.get("releaseType") or "unknown",
+                    "quality": f["quality"],
+                    "languages": f.get("languages") or [],
+                    "releaseGroup": f.get("releaseGroup") or "",
+                    "indexerFlags": f.get("indexerFlags") or 0,
+                    "downloadId": download_id,
+                }
+                for f in files
+            ],
+        }
+        r = await self._client.post(
+            f"{self.base_url}/api/v3/command", headers={"X-Api-Key": self.api_key}, json=payload
+        )
+        r.raise_for_status()
+        return r.json()
 
     async def close(self):
         await self._client.aclose()
