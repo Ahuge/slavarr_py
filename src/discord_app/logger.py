@@ -13,3 +13,5 @@ def setup_logging():
     root.setLevel(logging.INFO)
     root.handlers.clear()
     root.addHandler(handler)
+    # httpx logs full request URLs at INFO, which would expose the Plex token
+    logging.getLogger("httpx").setLevel(logging.WARNING)

@@ -1,3 +1,4 @@
+from discord_app.config import HTTP_TIMEOUT
 import httpx
 
 
@@ -8,7 +9,7 @@ class TransmissionClient:
         self.password = password
         self._sid = None
         self._client = httpx.AsyncClient(
-            timeout=30.0, auth=(user, password) if user and password else None
+            timeout=HTTP_TIMEOUT, auth=(user, password) if user and password else None
         )
 
     async def _rpc(self, method: str, arguments: dict | None = None):
@@ -48,11 +49,14 @@ class TransmissionClient:
         # Transmission status mapping
         mapping = {
             0: "stopped",
-            1: "check_wait",
-            2: "check",
-            3: "download",
-            4: "seed",
-            5: "isolated",
-            6: "stalled",
+            1: "waiting to check",
+            2: "checking",
+            3: "waiting to download",
+            4: "downloading",
+            5: "waiting to seed",
+            6: "seeding",
         }
         return mapping.get(t.get("status"), "unknown")
+
+    async def close(self):
+        await self._client.aclose()

@@ -22,10 +22,11 @@ No linter or typechecker configured.
 
 ## Architecture
 - `src/discord_app/main.py` – entry point; runs Discord bot + uvicorn concurrently via `asyncio.gather`
-- `src/discord_app/discord_bot.py` – `SlavarrBot` class, all slash commands (`/movie_add`, `/series_add`, `/movie_status`, `/series_status`), UI views, and tracking loops
-- `src/discord_app/services/` – `radarr.py`, `sonarr.py`, `plex.py`, `transmission.py` (async HTTP clients)
+- `src/discord_app/discord_bot.py` – `SlavarrBot` class, all slash commands (`/movie_add`, `/series_add`, `/movie_status`, `/series_status`, `/movie_versions`, `/series_versions`, `/movie_optimize`, `/series_optimize`, `/replacements`, `/feedback`, `/help`), add flows, and tracking loops
+- `src/discord_app/version_picker.py` – browse and grab releases; `src/discord_app/replacer.py` – swaps an existing file for another version using Radarr/Sonarr manual import (the bot never deletes files); `src/discord_app/optimizer.py` – asks Plex to make x264 copies for old TVs, one at a time; `src/discord_app/request_tracker.py` – messages people when what they added is ready; `src/discord_app/about.py` – `/help`, the welcome message and release messages (list new commands in `HELP`); `src/discord_app/feedback.py` – the `/feedback` form, which becomes a public GitHub issue (never put Discord names in it); `src/discord_app/stuck.py` – every 30 minutes, messages `OWNER_DISCORD_ID` about finished downloads Radarr/Sonarr can't import (off without it; only reports); `src/discord_app/ui.py` – shared `SafeView` base (use it for every view)
+- `src/discord_app/services/` – `radarr.py`, `sonarr.py`, `plex.py`, `transmission.py`, `github.py` (async HTTP clients)
 - `src/discord_app/webhook.py` – FastAPI app with `/healthz` (GET) and `/` (POST for Radarr/Sonarr events)
-- `src/discord_app/db.py` – SQLAlchemy SQLite with `User` and `UserEvent` tables
+- `src/discord_app/db.py` – SQLAlchemy SQLite with `User`, `UserEvent`, `Replacement`, `Optimization`, `Request`, `StuckDownload` and `Announcement` tables
 - `src/discord_app/config.py` – Pydantic `Settings`; loads env via `python-dotenv`
 
 ## Key Conventions
@@ -40,6 +41,15 @@ No linter or typechecker configured.
 - `docker-compose.yml.local` – local dev paths (Windows/WSL at `/mnt/d/Discord/slavarr_py`)
 - SQLite DB persisted via volume at `/app/data`
 - Port 3001 exposed for webhook
+
+## Deploying
+```bash
+scripts/deploy.sh          # test, build, publish and deploy the current commit to the NAS
+scripts/deploy.sh --check  # show what is running; changes nothing
+```
+Needs `scripts/deploy.env` (see `scripts/deploy.env.example`). It rolls back by itself if the bot isn't healthy; `--rollback` goes back by hand. `scripts/nas.sh` is the part that runs on the NAS. The tag on the NAS is the one that counts; the one in this repo's `docker-compose.yml` is not updated.
+
+Full guide, including first-time setup, file locations and troubleshooting: `docs/deployment.md`. The Radarr/Sonarr settings the bot depends on are in `docs/media-settings.md`; update it when you change them.
 
 ## Environment Quirks
 - `DB_PATH` has duplicate definition in `.env` (line 18: `/app/data/slavarr.db`, line 38: `slavarr.db`) - later one takes precedence with python-dotenv
