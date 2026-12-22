@@ -91,7 +91,8 @@ an image can read every file in it.
 ## Announcing a release
 
 Add an entry at the top of `RELEASES` in `src/discord_app/about.py`, with a new id. After the next deploy the bot posts
-it once in the channel set by `UPDATES_CHANNEL_ID` in the NAS `.env`. Leave that setting out of your local `.env`, so
+it once, with `@everyone`, in the channel set by `UPDATES_CHANNEL_ID` in the NAS `.env`. The bot needs the
+**Mention Everyone** permission in that channel for people to be notified. Leave that setting out of your local `.env`, so
 test runs don't post anything.
 
 ## Feedback to GitHub
