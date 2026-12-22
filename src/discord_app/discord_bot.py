@@ -387,7 +387,7 @@ class ContentCommands(commands.Cog):
         embed.add_field(name="State", value=state, inline=False)
         if q:
             pct = None
-            if q.get("size"):
+            if (q.get("size") or 0) > 0:
                 try:
                     pct = 100 * (1 - (q.get("sizeleft", 0) / q.get("size", 1)))
                 except Exception:
@@ -456,7 +456,7 @@ class ContentCommands(commands.Cog):
         if q_for_series:
             first = q_for_series[0]
             pct_q = None
-            if first.get("size"):
+            if (first.get("size") or 0) > 0:
                 try:
                     pct_q = 100 * (
                         1 - (first.get("sizeleft", 0) / first.get("size", 1))
@@ -613,7 +613,7 @@ async def _render_movie_embed(bot: "SlavarrBot", movie_id: int) -> tuple[discord
     q = bot.radarr.summarize_queue_progress(await bot.radarr.get_queue(), movie_id)
     pct = None
     eta = None
-    if q and q.get("size"):
+    if q and (q.get("size") or 0) > 0:
         try:
             pct = 100 * (1 - (q.get("sizeleft",0)/q.get("size",1)))
         except Exception:
