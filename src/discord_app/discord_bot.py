@@ -15,6 +15,7 @@ from discord_app.services.transmission import TransmissionClient
 from discord_app.feedback import FeedbackModal, FeedbackSender
 from discord_app.optimizer import Optimizer, OptimizeView, details_embed
 from discord_app.replacer import Replacer
+from discord_app.stuck import StuckWatcher
 from discord_app.request_tracker import RequestTracker
 from discord_app.ui import SafeView, report_error
 from discord_app.version_picker import VersionPickerView, looks_like, quality_name, size_text
@@ -56,6 +57,7 @@ class SlavarrBot(commands.Bot):
         self.replacer = Replacer(self)
         self.optimizer = Optimizer(self)
         self.requests = RequestTracker(self)
+        self.stuck = StuckWatcher(self)
         self.announcer = Announcer(self)
         self.github = (
             GitHubClient(settings.github_token, settings.github_repo)
@@ -72,13 +74,15 @@ class SlavarrBot(commands.Bot):
         log.error("Slash command failed", exc_info=error)
         await report_error(interaction)
 
-    async def notify(self, user_id: int, message: str):
-        """Send a direct message, if the user allows them."""
+    async def notify(self, user_id: int, message: str) -> bool:
+        """Send a direct message, if the user allows them. Returns whether it was sent."""
         try:
             user = self.get_user(user_id) or await self.fetch_user(user_id)
             await user.send(message)
+            return True
         except discord.HTTPException as e:
             log.warning("Could not send a direct message: %s", e)
+            return False
 
     async def on_ready(self):
         self.discord_connected = True
@@ -126,8 +130,21 @@ class SlavarrBot(commands.Bot):
     async def before_request_loop(self):
         await self.wait_until_ready()
 
+    @tasks.loop(minutes=30)
+    async def stuck_loop(self):
+        try:
+            await self.stuck.tick()
+        except Exception:
+            log.exception("Stuck download check failed")
+
+    @stuck_loop.before_loop
+    async def before_stuck_loop(self):
+        await self.wait_until_ready()
+
     async def setup_hook(self):
         self.replacement_loop.start()
+        if self.settings.owner_discord_id:
+            self.stuck_loop.start()
         self.request_loop.start()
         if self.plex:
             self.optimize_loop.start()
@@ -147,6 +164,7 @@ class SlavarrBot(commands.Bot):
         self.replacement_loop.cancel()
         self.optimize_loop.cancel()
         self.request_loop.cancel()
+        self.stuck_loop.cancel()
         for service in (self.radarr, self.sonarr, self.plex, self.transmission, self.github):
             if service:
                 await service.close()

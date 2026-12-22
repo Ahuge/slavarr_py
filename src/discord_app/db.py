@@ -94,6 +94,16 @@ class Announcement(Base):
     release_id: Mapped[str] = mapped_column(String, primary_key=True)
 
 
+class StuckDownload(Base):
+    """A finished download that Radarr or Sonarr can't import, and whether the owner was told."""
+
+    __tablename__ = "stuck_downloads"
+    download_id: Mapped[str] = mapped_column(String, primary_key=True)  # "" marks that the first summary was sent
+    service: Mapped[str] = mapped_column(String(16), default="")
+    first_seen: Mapped[datetime] = mapped_column(DateTime)  # UTC
+    reported: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
 def init_engine(db_path: str):
     # sqlite file; for in-memory tests, use sqlite://
     engine = create_engine(
