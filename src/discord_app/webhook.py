@@ -1,26 +1,12 @@
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, HTTPException, Header
+from fastapi.responses import JSONResponse
 import logging
 from typing import Optional
 
 log = logging.getLogger(__name__)
 
 VALID_API_KEYS: set[str] = set()
-
-EVENT_NAMES = {
-    "grab": "Grabbed",
-    "download": "Downloaded",
-    "upgrade": "Upgraded",
-    "rename": "Renamed",
-    "health": "Health",
-    "missing": "Missing",
-    "wanted": "Wanted",
-    "unmanaged": "Unmanaged",
-}
-
-RADARR_EVENTS = {"grab", "download", "upgrade", "rename", "health", "missing", "wanted", "unmanaged"}
-SONARR_EVENTS = {"grab", "download", "upgrade", "rename", "health", "missing", "wanted", "unmanaged", "seriesGrab"}
-
 
 def set_api_keys(radarr_key: str, sonarr_key: str):
     if radarr_key:
@@ -46,7 +32,8 @@ def verify_api_key(x_api_key: Optional[str]) -> bool:
 
 def get_event_description(event_type: str, source: str, data: dict) -> str:
     """Build human-readable event description."""
-    title = data.get("movie") or data.get("series") or data.get("title", "Unknown")
+    item = data.get("movie") or data.get("series") or {}
+    title = item.get("title") or data.get("title") or "Unknown"
     
     if event_type in ("grab", "download", "upgrade"):
         return f"{source}: {title} - {event_type.title()}"
@@ -65,8 +52,14 @@ def get_event_description(event_type: str, source: str, data: dict) -> str:
 app = FastAPI(lifespan=lifespan)
 
 
+# Set by main.py; reports whether the bot is connected to Discord
+app.state.discord_connected = lambda: False
+
+
 @app.get("/healthz")
 async def healthz():
+    if not app.state.discord_connected():
+        return JSONResponse({"ok": False, "discord": "disconnected"}, status_code=503)
     return {"ok": True}
 
 
@@ -85,11 +78,10 @@ async def receive_webhook(
     
     event_type = payload.get("eventType") or payload.get("event") or "unknown"
     
-    is_radarr = event_type in RADARR_EVENTS
-    is_sonarr = event_type in SONARR_EVENTS
-    
-    desc = get_event_description(event_type, "Radarr" if is_radarr else "Sonarr" if is_sonarr else "Unknown", payload)
-    log.info(f"Webhook event: %s - %s", event_type, desc)
+    # Radarr and Sonarr share event names, so tell them apart by the payload
+    source = "Radarr" if "movie" in payload else "Sonarr" if "series" in payload else "Unknown"
+    desc = get_event_description(event_type.lower(), source, payload)
+    log.info("Webhook event: %s - %s", event_type, desc)
     
     # TODO: Implement user notifications
     # - Query User table for subscribers
