@@ -110,6 +110,18 @@ if os.path.exists(path):
 ' || echo "Warning: the database could not be backed up."
 }
 
+# Writes the backup to stdout, but only if it was made in the last 10 minutes, so an old one is never passed off as new.
+send_backup() {
+  $DOCKER exec "$ID" python -c '
+import os, sys, time
+path = os.environ.get("DB_PATH", "/app/data/slavarr.db") + ".bak"
+if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 600:
+    sys.exit(1)
+with open(path, "rb") as f:
+    sys.stdout.buffer.write(f.read())
+'
+}
+
 case "$COMMAND" in
   has)
     $DOCKER image inspect "$ARG" >/dev/null 2>&1
@@ -117,6 +129,14 @@ case "$COMMAND" in
   current)
     find_bot
     echo "${IMAGE##*:}"
+    ;;
+  backup)
+    find_bot
+    backup_database
+    ;;
+  send-backup)
+    find_bot
+    send_backup
     ;;
   previous)
     find_bot
