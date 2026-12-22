@@ -1,3 +1,4 @@
+from discord_app.config import HTTP_TIMEOUT
 from typing import List, Dict, Any
 import httpx
 import logging
@@ -21,7 +22,7 @@ class SonarrClient:
     def __init__(self, base_url: str, api_key: str):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
-        self._client = httpx.AsyncClient(timeout=30.0)
+        self._client = httpx.AsyncClient(timeout=HTTP_TIMEOUT)
         log.info(f"SonarrClient initialized: base_url={self.base_url}")
 
     async def series_lookup(self, tvdb_id: int | None, tmdb_id: int | None) -> dict | None:

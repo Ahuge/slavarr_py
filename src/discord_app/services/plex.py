@@ -1,3 +1,4 @@
+from discord_app.config import HTTP_TIMEOUT
 import time
 import xml.etree.ElementTree as ET
 from typing import List, Optional
@@ -20,7 +21,7 @@ class PlexClient:
         self.token = token
         self.movies_section_id = movies_section_id
         self.shows_section_id = shows_section_id
-        self._client = httpx.AsyncClient(timeout=30.0)
+        self._client = httpx.AsyncClient(timeout=HTTP_TIMEOUT)
         self._cache: dict[tuple, tuple[float, List[dict]]] = {}
 
     async def _get(self, path: str, **params) -> List[dict]:

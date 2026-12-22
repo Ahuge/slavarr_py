@@ -409,3 +409,41 @@ class TestConnectionState:
             await bot.close()
         for service in (bot.radarr, bot.sonarr, bot.plex, bot.transmission):
             service.close.assert_awaited_once()
+
+
+class TestReadyMessages:
+    """What people add is remembered, so they can be told when it's ready."""
+
+    @pytest.fixture(autouse=True)
+    def user(self, interaction):
+        interaction.user.id = 5
+
+    def waiting(self, bot):
+        with bot.Session() as session:
+            return [(r.user_id, r.service, r.item_id, r.season) for r in bot.requests._active(session)]
+
+    async def test_movie(self, bot, interaction):
+        view = b.MovieContentTypeView(9, PROFILES)
+        with patch.object(b, "maybe_offer_release_picker_for_movie", AsyncMock()):
+            await choose(child(view, b.QualitySelect), interaction, "4|HD-1080p")
+        assert self.waiting(bot) == [(5, "radarr", 1, None)]
+        assert b.WILL_MESSAGE in sent(interaction)
+
+    @pytest.mark.parametrize("have", [True, False])
+    async def test_movie_someone_else_added(self, bot, interaction, have):
+        bot.radarr.get_movie_by_tmdb.return_value = {"id": 1, "title": "M", "hasFile": have}
+        await b.MovieSelectView([MovieResult(title="M", tmdbId=9)], {9}).add_selected(interaction, 9)
+        assert (b.WILL_MESSAGE in sent(interaction)) is not have
+        assert len(self.waiting(bot)) == (0 if have else 1)
+
+    async def test_new_series(self, bot, interaction):
+        await TestAddSeries().fill(TestAddSeries().wizard(), interaction, seasons=("2",))
+        assert self.waiting(bot) == [(5, "sonarr", 1, 2)]
+        assert b.WILL_MESSAGE in sent(interaction)
+
+    async def test_existing_series(self, bot, interaction):
+        bot.sonarr.get_series_by_id.return_value = {"id": 7, "title": "Show", "seasons": SEASONS}
+        bot.sonarr.get_episode_list.return_value = [{"seasonNumber": 1, "episodeNumber": 1, "hasFile": True}]
+        await TestAddSeries().fill(TestAddSeries().wizard(existing_id=7), interaction, seasons=("1", "2"))
+        assert self.waiting(bot) == [(5, "sonarr", 7, 2)]
+        assert b.WILL_MESSAGE in sent(interaction)

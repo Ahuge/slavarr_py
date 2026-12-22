@@ -2,6 +2,10 @@ from pydantic import BaseModel
 import os
 
 
+# Default timeout (seconds) for outbound HTTP calls to services.
+HTTP_TIMEOUT = 30.0
+
+
 class Settings(BaseModel):
     plex_url: str | None = None
     plex_token: str | None = None
@@ -30,6 +34,7 @@ class Settings(BaseModel):
     github_repo: str | None = None
     updates_channel_id: int | None = None
     github_token: str | None = None
+    owner_discord_id: int | None = None
 
 
 def load_settings() -> Settings:
@@ -82,6 +87,7 @@ def load_settings() -> Settings:
         github_repo=os.getenv("GITHUB_REPO"),
         updates_channel_id=int(os.getenv("UPDATES_CHANNEL_ID") or 0) or None,
         github_token=os.getenv("GITHUB_TOKEN"),
+        owner_discord_id=int(os.getenv("OWNER_DISCORD_ID") or 0) or None,
     )
     
     # Debug logging
