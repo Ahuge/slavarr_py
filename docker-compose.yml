@@ -1,10 +1,12 @@
-version: "3.9"
 services:
   slavarr:
-    build: .
+    # scripts/deploy.sh sets the tag in the copy on the NAS, not here
+    image: ghcr.io/ahuge/slavarr_py:4c534e9fb3a23a028da00808a0f01bdeda95e7e5
     env_file:
-      - .env
+      - /share/CACHEDEV1_DATA/PlexRoot/ContainerConfig/slavarr/.env
+    network_mode: host
+    restart: unless-stopped
     ports:
       - "3001:3001"
     volumes:
-      - ./data:/app/data
+      - /share/CACHEDEV1_DATA/PlexRoot/ContainerConfig/slavarr/data:/app/data
