@@ -13,13 +13,13 @@ COLOR = 0x5865F2
 # Every command must be listed here; a test checks that
 HELP = [
     ("🎬 Movies", [
-        ("movie_add", "Search for a movie and add it"),
+        ("movie_add", "Add a movie. I'll message you when it's ready"),
         ("movie_status", "See how a download is going"),
         ("movie_versions", "Pick a version yourself, or swap a bad copy"),
         ("movie_optimize", "Make an extra copy for an old TV"),
     ]),
     ("📺 Shows", [
-        ("series_add", "Search for a show and choose seasons"),
+        ("series_add", "Add seasons of a show. I'll message you when they're ready"),
         ("series_status", "See how a show's downloads are going"),
         ("series_versions", "Pick a version of a season or episode, or swap a bad one"),
         ("series_optimize", "Make an extra copy of an episode for an old TV"),

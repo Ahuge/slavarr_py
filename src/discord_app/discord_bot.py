@@ -15,6 +15,7 @@ from discord_app.services.transmission import TransmissionClient
 from discord_app.feedback import FeedbackModal, FeedbackSender
 from discord_app.optimizer import Optimizer, OptimizeView, details_embed
 from discord_app.replacer import Replacer
+from discord_app.request_tracker import RequestTracker
 from discord_app.ui import SafeView, report_error
 from discord_app.version_picker import VersionPickerView, looks_like, quality_name, size_text
 
@@ -54,6 +55,7 @@ class SlavarrBot(commands.Bot):
         self.Session = make_session_factory(self.engine)
         self.replacer = Replacer(self)
         self.optimizer = Optimizer(self)
+        self.requests = RequestTracker(self)
         self.announcer = Announcer(self)
         self.github = (
             GitHubClient(settings.github_token, settings.github_repo)
@@ -113,8 +115,20 @@ class SlavarrBot(commands.Bot):
     async def before_optimize_loop(self):
         await self.wait_until_ready()
 
+    @tasks.loop(minutes=5)
+    async def request_loop(self):
+        try:
+            await self.requests.tick()
+        except Exception:
+            log.exception("Request check failed")
+
+    @request_loop.before_loop
+    async def before_request_loop(self):
+        await self.wait_until_ready()
+
     async def setup_hook(self):
         self.replacement_loop.start()
+        self.request_loop.start()
         if self.plex:
             self.optimize_loop.start()
         # register slash commands globally
@@ -132,6 +146,7 @@ class SlavarrBot(commands.Bot):
         self.discord_connected = False
         self.replacement_loop.cancel()
         self.optimize_loop.cancel()
+        self.request_loop.cancel()
         for service in (self.radarr, self.sonarr, self.plex, self.transmission, self.github):
             if service:
                 await service.close()
@@ -139,6 +154,8 @@ class SlavarrBot(commands.Bot):
 
 
 bot: SlavarrBot | None = None
+
+WILL_MESSAGE = "I'll message you when it's ready to watch."
 
 # ===== Movie Flow =====
 
@@ -192,9 +209,15 @@ class MovieSelectView(SafeView):
         bot: SlavarrBot = interaction.client
         await interaction.response.defer(thinking=True, ephemeral=True)
         if tmdb_id in self.already:
-            await interaction.followup.send(
-                "ℹ️ That movie is already in Radarr.", ephemeral=True
-            )
+            text = "ℹ️ That movie is already in Radarr."
+            try:
+                movie = await bot.radarr.get_movie_by_tmdb(tmdb_id)
+            except Exception as e:
+                log.warning("Movie lookup failed: %r", e)
+                movie = None
+            if movie and await bot.requests.add_movie(interaction.user.id, movie):
+                text += f" It isn't downloaded yet. {WILL_MESSAGE}"
+            await interaction.followup.send(text, ephemeral=True)
             return
         # Start content type + quality selection flow
         profiles = await bot.radarr.list_quality_profiles()
@@ -904,6 +927,8 @@ class ConfirmSeriesAddButton(discord.ui.Button):
                 message = "✅ Series updated with selected seasons and profile. Other seasons were left as they were."
                 if failed:
                     message = f"⚠️ Series updated, but the search could not be started for: {', '.join(failed)}."
+                if await bot.requests.add_series(interaction.user.id, series, view.selected_seasons):
+                    message += f" {WILL_MESSAGE}"
                 if view.content_type == "family":
                     message += "\nℹ️ This series is already in Sonarr, so its library folder was not changed."
                 await interaction.followup.send(message, ephemeral=True)
@@ -923,9 +948,13 @@ class ConfirmSeriesAddButton(discord.ui.Button):
                     monitored=True,
                     seasons_override=seasons_override,
                 )
+                seasons = view.selected_seasons or {
+                    s["seasonNumber"] for s in data.get("seasons") or [] if s.get("monitored")
+                }
+                waiting = await bot.requests.add_series(interaction.user.id, data, seasons, is_new=True)
                 series_view = TrackSeriesView(series_id=data["id"])
                 msg = await interaction.followup.send(
-                    "✅ Series added with selected seasons monitored. Tracking started:",
+                    f"✅ Series added with selected seasons monitored. {WILL_MESSAGE if waiting else ''} Tracking started:",
                     view=series_view,
                     ephemeral=True
                 )
@@ -1223,11 +1252,11 @@ class QualitySelect(discord.ui.Select):
                     root_folder_path=root_folder,
                     monitored=bot.settings.radarr_monitor,
                 )
-                title = data.get("title") or "Movie"
+                waiting = await bot.requests.add_movie(interaction.user.id, data)
                 # After successful add, offer tracking (with background updates) + validate releases
                 movie_view = TrackMovieView(movie_id=data["id"])
                 msg = await interaction.followup.send(
-                    content="🎬 Request added. Tracking started:",
+                    content=f"🎬 Request added. {WILL_MESSAGE if waiting else ''} Tracking started:",
                     view=movie_view,
                     ephemeral=True
                 )
