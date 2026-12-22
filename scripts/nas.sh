@@ -16,6 +16,11 @@ if ! docker info >/dev/null 2>&1; then
 fi
 # --- end
 
+# QNAP's docker wants to keep its settings where only admin can write, so give it a temporary place
+DOCKER_CONFIG=$(mktemp -d)
+export DOCKER_CONFIG
+trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
 REPO=$1; COMMAND=$2; ARG=${3:-}
 
 label() { $DOCKER inspect -f "{{index .Config.Labels \"com.docker.compose.$1\"}}" "$ID"; }
@@ -27,20 +32,43 @@ find_bot() {
   IMAGE=$($DOCKER inspect -f '{{.Config.Image}}' "$ID")
   PROJECT=$(label project)
   SERVICE=$(label service)
-  FILE=$(label project.config_files)
+  FILES=$(label project.config_files)
   DIR=$(label project.working_dir)
-  [ -n "$PROJECT" ] && [ -n "$FILE" ] || fail "the bot wasn't started from a compose file."
-  case "$FILE" in /*) ;; *) FILE="$DIR/$FILE" ;; esac
-  [ -f "$FILE" ] || fail "its compose file is not at $FILE."
+  [ -n "$PROJECT" ] && [ -n "$FILES" ] || fail "the bot wasn't started from a compose file."
+  # Container Station uses several files, separated by commas. FILE is the one that names the image.
+  FILE=""
+  old_ifs=$IFS; IFS=,
+  for f in $FILES; do
+    case "$f" in /*) ;; *) f="$DIR/$f" ;; esac
+    [ -f "$f" ] || fail "its compose file is not at $f."
+    if grep -q "^[[:space:]]*image:.*$REPO:" "$f"; then
+      [ -z "$FILE" ] || fail "more than one compose file names $REPO."
+      FILE=$f
+    fi
+  done
+  IFS=$old_ifs
+  [ -n "$FILE" ] || fail "none of its compose files name $REPO."
 }
 
 compose() {
+  # Put "-f <file>" for each compose file in front of the arguments, in their original order
+  count=$#
+  old_ifs=$IFS; IFS=,
+  for f in $FILES; do
+    case "$f" in /*) ;; *) f="$DIR/$f" ;; esac
+    set -- "$@" -f "$f"
+  done
+  IFS=$old_ifs
+  while [ "$count" -gt 0 ]; do
+    set -- "$@" "$1"; shift
+    count=$((count - 1))
+  done
   if $DOCKER compose version >/dev/null 2>&1; then
-    $DOCKER compose -p "$PROJECT" -f "$FILE" "$@"
+    $DOCKER compose -p "$PROJECT" "$@"
   else
     command -v docker-compose >/dev/null 2>&1 || fail "docker compose was not found."
     # shellcheck disable=SC2086 # may include "sudo -n"
-    ${DOCKER%docker}docker-compose -p "$PROJECT" -f "$FILE" "$@"
+    ${DOCKER%docker}docker-compose -p "$PROJECT" "$@"
   fi
 }
 
