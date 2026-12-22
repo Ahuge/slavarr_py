@@ -25,18 +25,25 @@ AUDIO_KBPS = 250
 CODECS = {"hevc": "x265", "h264": "x264"}
 
 
+# Plex's own "TV" and "Mobile" presets keep x265, which old TVs can't play. For an "iOS" device
+# Plex converts to x264, as long as its setting "Enable HEVC Optimization" is off. A device type
+# that has run one job with the setting on keeps making x265 until Plex restarts.
+DEVICE = "iOS"
+
+
 @dataclass(frozen=True)
 class Target:
-    tag_id: int  # Plex's own presets
-    plex_name: str
+    plex_name: str  # shown in Plex under Play Version, and used as a folder name
     label: str
     resolution: str
+    frame: str
     kbps: int
+    quality: int  # Plex's number for this bitrate and size
 
 
 TARGETS = [
-    Target(2, "Optimized for TV", "Old TV", "1080p", 8000),
-    Target(1, "Optimized for Mobile", "Very old or slow TV", "720p", 4000),
+    Target("Old TV", "Old TV", "1080p", "1920x1080", 8000, 60),
+    Target("Very old TV", "Very old or slow TV", "720p", "1280x720", 4000, 100),
 ]
 
 
@@ -100,7 +107,7 @@ def details_embed(title: str, video: dict, makes_x265: bool) -> discord.Embed:
         embed.add_field(
             name="⚠️ This may not help an old TV",
             value="Plex is set to make x265 copies, which many old TVs can't play. The server owner can turn off "
-            "**Enable HEVC Optimization** in Plex under Settings > Transcoder.",
+            "**Enable HEVC Optimization** in Plex under Settings > Transcoder, and then restart Plex.",
             inline=False,
         )
     embed.set_footer(text="The original is kept. Converting can take hours, and I'll message you when it's done.")
@@ -134,7 +141,7 @@ class Optimizer:
                 session.add(job)
                 session.commit()
             try:
-                await self.bot.plex.start_optimize(rating_key, library_id, video.get("title") or title, target.tag_id)
+                await self.bot.plex.start_optimize(rating_key, library_id, video.get("title") or title, target, DEVICE)
             except Exception:
                 with self.bot.Session() as session:
                     session.delete(session.get(Optimization, job.id))

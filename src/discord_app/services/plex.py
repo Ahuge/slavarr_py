@@ -145,13 +145,17 @@ class PlexClient:
         settings = (await self._json("/:/prefs")).get("Setting") or []
         return any(s.get("id") == "TranscoderHEVCOptimize" and s.get("value") for s in settings)
 
-    async def start_optimize(self, rating_key: str, library_id: str, title: str, target_tag_id: int):
+    async def start_optimize(self, rating_key: str, library_id: str, title: str, target, device: str):
         key = quote(f"/library/metadata/{rating_key}", safe="")
         await self._json(await self._optimize_list(), "PUT", **{
             "Item[type]": 42,
             "Item[title]": title,
-            "Item[target]": "",
-            "Item[targetTagID]": target_tag_id,
+            "Item[target]": target.plex_name,
+            "Item[targetTagID]": "",  # not one of Plex's own presets
+            "Item[Device][profile]": device,
+            "Item[MediaSettings][videoQuality]": target.quality,
+            "Item[MediaSettings][videoResolution]": target.frame,
+            "Item[MediaSettings][maxVideoBitrate]": target.kbps,
             "Item[locationID]": -1,  # next to the original
             "Item[Location][uri]": f"library://{library_id}/item/{key}",
             "Item[Policy][scope]": "all",

@@ -40,7 +40,7 @@ class FakePlex:
             self.requests.append(dict(params))
             if not self.accepts:
                 return httpx.Response(400)
-            self.jobs.append(self.job(2, "pending", next(t for t in o.TARGETS if str(t.tag_id) == params["Item[targetTagID]"])))
+            self.jobs.append(self.job(2, "pending", next(t for t in o.TARGETS if t.plex_name == params["Item[target]"])))
             return httpx.Response(200)
         if path == "/library/metadata/7" and self.gone:
             return httpx.Response(404)
@@ -97,7 +97,8 @@ class TestJob:
     async def test_from_start_to_finish(self, h):
         await h.start()
         request = h.server.requests[0]
-        assert request["Item[targetTagID]"] == "2" and request["Item[locationID]"] == "-1"
+        assert request["Item[Device][profile]"] == "iOS" and request["Item[MediaSettings][maxVideoBitrate]"] == "8000"
+        assert request["Item[locationID]"] == "-1"
         assert request["Item[Location][uri]"] == "library://lib/item/%2Flibrary%2Fmetadata%2F7"
         await h.tick(times=30)
         h.bot.notify.assert_not_called()
@@ -215,12 +216,18 @@ class TestCommands:
         sent = interaction.followup.send.call_args.kwargs
         assert sent["ephemeral"] and "Movie (2024)" in sent["embed"].title
         assert not h.server.requests  # nothing happens before a button is pressed
+        assert not any("may not help" in f.name for f in sent["embed"].fields)
         button = sent["view"].children[0]
         await button.callback(interaction)
         assert len(h.server.requests) == 1
         assert "I'll message you" in interaction.edit_original_response.call_args.kwargs["content"]
         await button.callback(interaction)
         assert "still working" in interaction.edit_original_response.call_args.kwargs["content"]
+
+    async def test_warns_when_plex_makes_x265_copies(self, h, cog, interaction):
+        h.server.x265 = True
+        await cog.movie_optimize.callback(cog, interaction, "movie")
+        assert any("may not help" in f.name for f in interaction.followup.send.call_args.kwargs["embed"].fields)
 
     async def test_plex_failure_can_be_retried(self, h, cog, interaction):
         await cog.movie_optimize.callback(cog, interaction, "movie")
@@ -248,8 +255,3 @@ class TestCommands:
         await cog.movie_optimize.callback(cog, interaction, "movie")
         await cog.series_optimize.callback(cog, interaction, "show", 1, 2)
         assert interaction.response.send_message.await_count == 2
-
-    async def test_x265_setting(self, h):
-        assert not await h.bot.plex.makes_x265_copies()
-        h.server.x265 = True
-        assert await h.bot.plex.makes_x265_copies()
