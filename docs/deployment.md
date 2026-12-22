@@ -10,11 +10,13 @@ git commit ...               # only committed code is deployed
 scripts/deploy.sh            # test, build, publish and deploy; asks before changing anything
 scripts/deploy.sh --check    # show what is running; changes nothing
 scripts/deploy.sh --rollback # go back to the version before the last deploy
+scripts/deploy.sh --backup   # back up the database and copy it here; no deploy
 ```
 
 | Option | What it does |
 | --- | --- |
 | `--tag TAG` | Deploy an image that was already built (the tag is the full commit SHA) |
+| `--backup` | Make a fresh database backup (SQLite's backup method) and copy it to this computer |
 | `--yes` | Don't ask for confirmation |
 | `--setup-key` | Install your SSH key on the NAS and check that it works |
 
@@ -36,7 +38,8 @@ scripts/deploy.sh --rollback # go back to the version before the last deploy
 1. Builds `ghcr.io/ahuge/slavarr_py:<commit SHA>` from the committed files, so `.env` can't end up in the image.
 2. Runs the tests inside that image and stops if any fail.
 3. Asks for confirmation, publishes the image, and copies it to the NAS over SSH.
-4. Backs up the database and the compose file on the NAS.
+4. Backs up the database and the compose file on the NAS, then copies the database backup to this computer
+   (see [Database backups](#database-backups)).
 5. Changes the image tag in Container Station's compose file and recreates the container.
 6. Waits up to 3 minutes for the bot to be healthy, meaning it is connected to Discord.
    If it isn't, the script prints the last log lines and puts the old version back.
@@ -56,6 +59,21 @@ scripts/deploy.sh --rollback # go back to the version before the last deploy
 
 Container Station's compose file holds the tag that counts. The `docker-compose.yml` in this repo and any copy in
 `PlexRoot/ContainerConfig/slavarr` are not used by the running bot, and a deploy doesn't update them.
+
+## Database backups
+
+Every deploy copies the fresh backup over the existing SSH connection to `~/slavarr-backups/slavarr-<date>-<time>.db`
+(for example `slavarr-2026-12-22-141500.db`). Set `BACKUP_DIR` in `scripts/deploy.env` to use another folder.
+The newest 20 are kept; older files with that name pattern are deleted, nothing else in the folder is touched.
+`scripts/deploy.sh --backup` makes and copies a backup without deploying.
+
+If copying fails, the script prints a warning and carries on: it never fails or rolls back a deploy.
+The copy happens even when a deploy is rolled back.
+
+To restore, stop the bot in Container Station, then on the NAS replace `data/slavarr.db` (next to the `.env`, see above)
+with the backup, for example `scp -P <port> ~/slavarr-backups/slavarr-<date>-<time>.db <user>@<NAS>:/tmp/restore.db`
+followed by `cp /tmp/restore.db <data folder>/slavarr.db` over SSH. Start the bot again. Delete any
+`slavarr.db-wal` and `slavarr.db-shm` files next to the database first, so old data isn't replayed onto the backup.
 
 ## Changing the bot's settings
 
