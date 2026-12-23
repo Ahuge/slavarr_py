@@ -27,3 +27,45 @@ jobs:
 
       - name: Run tests
         run: PYTHONPATH=src .venv/bin/python -m pytest tests/ -v
+
+  # Every merge to dev becomes an image that the NAS installs by itself: see docs/deployment.md
+  image:
+    needs: test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: image
+      cancel-in-progress: false
+    env:
+      IMAGE: ghcr.io/ahuge/slavarr-bot
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          git archive HEAD | docker build --provenance=false -t "$IMAGE:$GITHUB_SHA" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "slavarr.change=$(head -n 1 <<< "$MESSAGE")" -
+
+      - name: Run the tests inside the image
+        run: |
+          git archive HEAD tests pytest.ini | docker run --rm -i --network none "$IMAGE:$GITHUB_SHA" \
+            sh -c 'cd /app && tar -x && PYTHONPATH=src python -m pytest tests -q -p no:cacheprovider'
+
+      - name: Publish
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push -q "$IMAGE:$GITHUB_SHA"
+          # An older run that finishes late must not replace a newer version
+          if [ "$(git ls-remote origin "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA" ]; then
+            docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:dev"
+            docker push -q "$IMAGE:dev"
+          fi
