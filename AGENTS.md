@@ -7,7 +7,7 @@ Discord bot (`discord.py`) integrating with Radarr/Sonarr, Plex (optional), and 
 ```bash
 python -m src.discord_app.main
 ```
-Docker CMD: `python /app/src/discord_app/main.py`
+Docker CMD: `python -m discord_app.main` (workdir `/app/src`)
 
 ## Setup
 1. Copy `.env.example` to `.env` and fill in credentials
