@@ -6,8 +6,8 @@ JOBS=${JOBS:-$(dirname "$0")}
 . "$JOBS/common.sh"
 # GitHub publishes to SOURCE, which anyone can read, so the NAS needs no password. The compose file, deploy.sh and
 # nas.sh use REPO, so each build gets that name too.
-REPO=${REPO:-ghcr.io/ahuge/slavarr_py}
-SOURCE=${SOURCE:-ghcr.io/ahuge/slavarr-bot}
+REPO=${IMAGE_REPO:-ghcr.io/ahuge/slavarr_py}
+SOURCE=${IMAGE_SOURCE:-ghcr.io/ahuge/slavarr-bot}
 nas() { sh "$JOBS/nas.sh" "$REPO" "$@"; }
 label() { docker image inspect -f "{{index .Config.Labels \"$1\"}}" "$SOURCE:dev"; }
 

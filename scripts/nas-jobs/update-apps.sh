@@ -5,7 +5,7 @@ JOBS=${JOBS:-$(dirname "$0")}
 . "$JOBS/common.sh"
 TRIES=${TRIES:-36}
 
-flock /tmp/backup.lock "$JOBS/backup.sh" || { notify "The weekly app updates were skipped, because the backup before them failed."; exit 1; }
+NO_REMINDER=1 flock /tmp/backup.lock "$JOBS/backup.sh" || { notify "The weekly app updates were skipped, because the backup before them failed."; exit 1; }
 # Last week's old versions; not needed any more
 docker image prune -f >/dev/null
 

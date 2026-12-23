@@ -44,6 +44,7 @@ ls -1 "$BACKUPS" | grep -E '^nas-settings-.*\.tar\.gz$' | sort -r | tail -n +15 
   while read -r old; do rm -f "${BACKUPS:?}/${old:?}"; done
 
 # copy-backups.sh touches this file each time it copies them to the computer
-if [ "$(date +%u)" = 7 ] && [ -z "$(find "$STATE/last-copied" -mtime -7 2>/dev/null)" ]; then
+# The weekly update runs this again the same morning, and turns the reminder off so it is only sent once
+if [ -z "${NO_REMINDER:-}" ] && [ "$(date +%u)" = 7 ] && [ -z "$(find "$STATE/last-copied" -mtime -7 2>/dev/null)" ]; then
   notify "The NAS settings backups haven't been copied to your computer for over a week. They only exist on the NAS."
 fi
