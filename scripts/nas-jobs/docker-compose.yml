@@ -1,0 +1,24 @@
+name: nas-jobs
+services:
+  nas-jobs:
+    build: .
+    image: nas-jobs:local
+    container_name: nas-jobs
+    init: true
+    restart: unless-stopped
+    environment:
+      TZ: America/Los_Angeles
+    mem_limit: 256m
+    networks: [torrents_default]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Compose files name each other and the .env by their full paths, so these keep the same paths in here
+      - /share/CACHEDEV1_DATA/.qpkg/container-station/data/application:/share/CACHEDEV1_DATA/.qpkg/container-station/data/application
+      - /share/CACHEDEV1_DATA/PlexRoot/ContainerConfig:/share/CACHEDEV1_DATA/PlexRoot/ContainerConfig
+      - /share/CACHEDEV1_DATA/.qpkg/PlexMediaServer/Library/Plex Media Server:/plex:ro
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "2"}
+networks:
+  torrents_default:
+    external: true
