@@ -43,6 +43,7 @@ No linter or typechecker configured.
 - Port 3001 exposed for webhook
 
 ## Deploying
+Merging to `dev` deploys by itself: GitHub builds the image and the `nas-jobs` container on the NAS (`scripts/nas-jobs`) installs it. That container also backs up app settings and updates the media apps; after changing it, run `scripts/nas-jobs/install.sh`. To deploy by hand:
 ```bash
 scripts/deploy.sh          # test, build, publish and deploy the current commit to the NAS
 scripts/deploy.sh --check  # show what is running; changes nothing

@@ -3,7 +3,21 @@
 The bot runs on a QNAP NAS as a Container Station application. The NAS runs a ready-made image, so
 **restarting it never picks up code changes**. A deploy builds a new image and points the NAS at it.
 
+## Automatic deploys
+
+**Anything merged to `dev` goes live by itself**, usually within 10 minutes:
+
+1. GitHub runs the tests, builds the image, tests it again and publishes it as `ghcr.io/ahuge/slavarr-bot:dev`
+   (`.github/workflows/test.yml`). `dev` only accepts merges whose tests passed.
+2. The `nas-jobs` container on the NAS checks for a new build every 5 minutes and deploys it with `nas.sh`, the same way
+   as `deploy.sh`: database backup first, and the old version comes back if the new one isn't healthy.
+3. The owner (`OWNER_DISCORD_ID` in the NAS `.env`) gets a Discord message either way.
+
+Each version is tried once. After `scripts/deploy.sh --rollback`, the older version stays until the next merge.
+
 ## Everyday use
+
+You only need these to deploy something that isn't on `dev`, or to go back.
 
 ```bash
 git commit ...               # only committed code is deployed
@@ -74,6 +88,27 @@ To restore, stop the bot in Container Station, then on the NAS replace `data/sla
 with the backup, for example `scp -P <port> ~/slavarr-backups/slavarr-<date>-<time>.db <user>@<NAS>:/tmp/restore.db`
 followed by `cp /tmp/restore.db <data folder>/slavarr.db` over SSH. Start the bot again. Delete any
 `slavarr.db-wal` and `slavarr.db-shm` files next to the database first, so old data isn't replayed onto the backup.
+
+## Other NAS jobs
+
+`scripts/nas-jobs` is one small container that also does this (times are in `crontab`):
+
+| When | Script | What |
+| --- | --- | --- |
+| Every 5 minutes | `auto-deploy.sh` | See [Automatic deploys](#automatic-deploys) |
+| 04:30 every day | `backup.sh` | Saves the settings of Sonarr, Radarr, Prowlarr, Transmission, Unpackerr, Plex and the bot; keeps 14 |
+| 05:00 on Sundays | `update-apps.sh` | Backs up, then updates Sonarr, Radarr, Prowlarr and Transmission one at a time. An app that doesn't start gets its old version back. This replaced Watchtower. |
+
+Problems and updates are sent to the owner on Discord. Backups are in `PlexRoot/ContainerConfig/nas-jobs/backups` on the
+NAS. A daily timer (`nas-backups.timer`) copies them to `~/nas-backups` on the computer that ran the installer, or as soon
+as that computer is on. **They contain passwords and API keys**: don't share them. Media files are not backed up.
+
+Merging doesn't update these jobs. After changing them, run `scripts/nas-jobs/install.sh`. To run one now:
+`docker exec nas-jobs /jobs/backup.sh`. Logs: `docker logs nas-jobs`.
+
+To restore an app, stop it, unpack the file (`tar -xzf nas-settings-....tar.gz`), copy that app's files over the ones in
+`PlexRoot/ContainerConfig/<app>`, delete any `.db-wal` and `.db-shm` files there, make them owned by `1000:100`, and start it.
+Plex's library goes in `Plug-in Support/Databases` in its own folder, named `com.plexapp.plugins.library.db`.
 
 ## Changing the bot's settings
 

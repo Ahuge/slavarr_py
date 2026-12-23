@@ -1,1 +1,3 @@
 *.sh text eol=lf
+# Copied to the NAS and into Linux containers
+scripts/nas-jobs/* text eol=lf
