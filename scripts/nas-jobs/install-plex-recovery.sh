@@ -23,7 +23,8 @@ tab=/etc/config/crontab
 [ -s "$tab" ] || { echo "No $tab on this NAS" >&2; exit 1; }
 if [ -n "$script" ]; then
   echo "$script" | openssl base64 -d -A > "$target.new"
-  sh -n "$target.new" && [ -s "$target.new" ]
+  [ -s "$target.new" ]
+  sh -n "$target.new"
   chmod 700 "$target.new"
   mv "$target.new" "$target"
 fi
@@ -35,7 +36,7 @@ rm -f "$tab.new"
 [ -n "$script" ] || rm -f "$target"
 crontab "$tab"
 /etc/init.d/crond.sh restart >/dev/null 2>&1 </dev/null
-crontab -l | grep -F "$target" || echo "Removed"'
+if [ -n "$script" ]; then crontab -l | grep -F "$target"; else echo "Removed"; fi'
 
 if [ -t 0 ]; then
   ssh -t "${opts[@]}" "$NAS_USER@$NAS_HOST" "sudo /bin/sh -c '$remote'"

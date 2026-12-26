@@ -2,7 +2,6 @@
 import os
 import shutil
 import subprocess
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -109,4 +108,11 @@ def test_tries_again_the_next_day(nas):
     (nas.root / "tries").write_text("2020-01-01 3\n")
     nas.run()
     assert nas.read("starts") == ["start"]
-    assert nas.read("tries") == [f"{date.today()} 1"]
+
+
+def test_successful_starts_do_not_use_up_the_tries(nas):
+    for _ in range(4):
+        nas.pid.write_text("23440")
+        shutil.rmtree(nas.root / "proc/9", ignore_errors=True)
+        nas.run()
+    assert nas.read("starts") == ["start"] * 4

@@ -36,6 +36,7 @@ rm -f "$pid_file"
 /bin/sh "$dir/plex.sh" start </dev/null >/dev/null 2>&1
 sleep 30
 if running; then
+  rm -f "$tries_file" # only failed tries count
   log_tool -t 0 -a "[Plex recovery] Plex stopped unexpectedly and was started again."
 elif [ "$tries" -lt "$max_tries" ]; then
   # Without the file, the next run would take this for a normal stop
