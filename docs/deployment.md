@@ -110,6 +110,17 @@ To restore an app, stop it, unpack the file (`tar -xzf nas-settings-....tar.gz`)
 `PlexRoot/ContainerConfig/<app>`, delete any `.db-wal` and `.db-shm` files there, make them owned by `1000:100`, and start it.
 Plex's library goes in `Plug-in Support/Databases` in its own folder, named `com.plexapp.plugins.library.db`.
 
+### Plex recovery
+
+After a power cut or a crash, Plex's own start script finds the `.pid` file Plex left behind and stops itself, so Plex
+stays down. `plex-recover.sh` checks every 5 minutes, removes that file and starts Plex. It waits until the NAS has been on
+for 10 minutes, leaves Plex alone if it was stopped or turned off in App Center, and gives up after 3 failed tries in a day.
+What it does is in the NAS's system log, as `[Plex recovery]`.
+
+It runs on the NAS itself (`/etc/config/plex-recover.sh`, started from `/etc/config/crontab`), not in the container, because
+only the admin account can start Plex. Install or update it with `scripts/nas-jobs/install-plex-recovery.sh`, which asks for
+your NAS password; `--remove` takes it off again.
+
 ## Changing the bot's settings
 
 Edit the `.env` on the NAS. A plain restart doesn't read it again, and `deploy.sh` does nothing when the version is
@@ -132,6 +143,7 @@ docker compose -p slavarr -f docker-compose.yml -f docker-compose.resource.yml u
 | `mkdir .../container-station/homes: permission denied` | Docker was run by hand without `DOCKER_CONFIG`; see the commands above. |
 | `no container uses ...` | The app was removed. Create it again in Container Station from this repo's `docker-compose.yml`, with a tag that exists. |
 | The new version is rolled back | Read the log lines the script printed. A missing setting is named there. |
+| Plex is down after a power cut | Wait 15 minutes; see [Plex recovery](#plex-recovery). |
 | The bot is up but doesn't answer | Open `http://<NAS>:3001/healthz`. A 503 means it isn't connected to Discord. |
 
 Logs: Container Station, or `docker logs --tail 50 slavarr-slavarr-1` over SSH, after the `PATH` line above.
