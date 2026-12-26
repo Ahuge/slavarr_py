@@ -101,7 +101,7 @@ def test_gives_up_after_three_tries_a_day(nas):
         nas.run()
     log = nas.read("nas.log")
     assert len(nas.read("starts")) == len(log) == 3
-    assert "after 3 tries" in log[-1]
+    assert "after 3 tries" in log[-1] and str(nas.pid) in log[-1]
 
 
 def test_tries_again_the_next_day(nas):

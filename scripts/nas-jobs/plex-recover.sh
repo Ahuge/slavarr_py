@@ -43,5 +43,5 @@ elif [ "$tries" -lt "$max_tries" ]; then
   [ -f "$pid_file" ] || echo 0 > "$pid_file"
   log_tool -t 1 -a "[Plex recovery] Plex is down and didn't start. Trying again in 5 minutes."
 else
-  log_tool -t 2 -a "[Plex recovery] Plex is down and didn't start after $max_tries tries. Start it in App Center."
+  log_tool -t 2 -a "[Plex recovery] Plex is down and didn't start after $max_tries tries. Start it in App Center; if it stays down, delete $pid_file first."
 fi
