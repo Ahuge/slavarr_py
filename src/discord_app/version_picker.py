@@ -107,6 +107,13 @@ def replaces_file(release: dict) -> bool:
     )
 
 
+def is_wanted(release: dict) -> bool:
+    """Radarr/Sonarr would download this by itself, if it hadn't already found one."""
+    return all(
+        re.match(r"(quality for )?release in queue\b", str(r), re.I) for r in release.get("rejections") or []
+    )
+
+
 def looks_like(release: dict, file: dict) -> bool:
     """Same quality and nearly the same size: probably the release this file came from."""
     size, file_size = release.get("size") or 0, file.get("size") or 0
@@ -199,13 +206,15 @@ def release_embed(release: dict, replacing: bool = False) -> discord.Embed:
 class VersionPickerView(SafeView):
     """Pick a version to see its details, then confirm with the Grab button."""
 
-    def __init__(self, service, releases: list[dict], status_command: str, *, replace=None,
+    def __init__(self, service, releases: list[dict], status_command: str, *, replace=None, has_copy: bool = True,
                  avoid: dict[str, str] | None = None, timeout: float | None = 600.0):
-        """`replace(interaction, release)` is used instead of a plain grab when a copy exists.
+        """`replace(interaction, release)` is used instead of a plain grab. It makes sure this version ends up
+        in the library, even if Radarr/Sonarr prefer another. `has_copy` says if there is a file to replace now.
         `avoid` maps release names to a reason not to pick them."""
         super().__init__(timeout=timeout)
         self.service = service  # RadarrClient or SonarrClient
         self.replace = replace
+        self.replacing = replace is not None and has_copy
         self.releases = sort_releases([{**r, "avoid": (avoid or {}).get(r.get("title"))} for r in releases])
         self.status_command = status_command
         self.selected: int | None = None
@@ -234,13 +243,13 @@ class VersionPickerView(SafeView):
             self.add_item(PageButton("◀ Previous", -1, disabled=self.page == 0))
             self.add_item(PageButton("Next ▶", 1, disabled=self.page >= self.pages - 1))
         self.add_item(PickForMeButton(disabled=not self.releases or bool(concerns(self.releases[0]))))
-        self.add_item(GrabButton(replacing=self.replace is not None, disabled=self.selected is None))
+        self.add_item(GrabButton(replacing=self.replacing, disabled=self.selected is None))
 
     async def show_selected(self, interaction: discord.Interaction, index: int):
         self.selected = index
         self.page = index // PAGE_SIZE
         self.rebuild()
-        embed = release_embed(self.releases[index], replacing=self.replace is not None)
+        embed = release_embed(self.releases[index], replacing=self.replacing)
         await interaction.response.edit_message(content=self.summary(), embed=embed, view=self)
 
 
@@ -320,5 +329,6 @@ class GrabButton(discord.ui.Button):
         view.stop()
         message = f"✅ Download started. Use `/{view.status_command}` to follow it."
         if view.replace:
-            message += " I'll message you when it has replaced your copy, or check `/replacements`."
+            done = "has replaced your copy" if view.replacing else "is ready"
+            message += f" I'll message you when it {done}, or check `/replacements`."
         await interaction.edit_original_response(content=message)

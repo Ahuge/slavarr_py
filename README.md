@@ -9,7 +9,7 @@ It can also use Plex and Transmission.
 | `/movie_status`, `/series_status` | Follow a download |
 | `/movie_versions`, `/series_versions` | See the available versions, and download or replace one |
 | `/movie_optimize`, `/series_optimize` | Make an extra copy that old TVs can play (needs Plex Pass) |
-| `/replacements` | Check on the versions you asked to replace |
+| `/replacements` | Check on the versions you picked |
 | `/help` | List all commands |
 | `/feedback` | Send text and images, which become a GitHub issue |
 

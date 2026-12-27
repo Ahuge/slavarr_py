@@ -259,6 +259,19 @@ class TestCommands:
         assert (kwargs["service"], kwargs["item_id"], kwargs["files"]) == ("radarr", 7, {7: 70})
         radarr.post_release.assert_not_called()
 
+    async def test_picking_before_there_is_a_copy(self, cog, interaction):
+        radarr = cog.bot.radarr
+        radarr.search_movies.return_value = [MovieResult(title="B", tmdbId=2)]
+        radarr.get_movie_by_tmdb.return_value = {"id": 7, "title": "B", "year": 2024}
+        radarr.get_releases.return_value = [release(1)]
+        view = (await self.movie(cog, interaction)).kwargs["view"]
+        await child(view, vp.PickForMeButton).callback(interaction)
+        button = child(view, vp.GrabButton)
+        assert button.label == "Grab this version"
+        await button.callback(interaction)
+        assert cog.bot.replacer.start.call_args.kwargs["files"] == {7: 0}
+        assert "when it is ready" in interaction.edit_original_response.call_args.kwargs["content"]
+
     async def test_current_version_is_recognised_without_history(self, cog, interaction):
         radarr = cog.bot.radarr
         radarr.search_movies.return_value = [MovieResult(title="B", tmdbId=2)]
