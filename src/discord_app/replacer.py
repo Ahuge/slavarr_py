@@ -1,4 +1,4 @@
-"""Swap an existing file for another version, keeping the old one until the new one is ready.
+"""Make sure the version someone picked ends up in the library, keeping any old file until it is ready.
 
 Radarr and Sonarr won't import a version they rank the same as, or lower than, the current
 file. When a requested replacement has downloaded, we check it with their import preview and
@@ -107,7 +107,8 @@ class Replacer:
         self, *, service: str, item_id: int, title: str, files: dict[int, int], release: dict,
         user_id: int, season: int | None = None,
     ):
-        """Grab a release and remember to swap it in. `files` maps movie/episode id to its current file id."""
+        """Grab a release and remember to swap it in. `files` maps movie/episode id to its current file id,
+        or 0 if there is none yet (Radarr/Sonarr may be downloading another version by themselves)."""
         targets = set(files)
         if service == "sonarr" and not release.get("fullSeason"):
             targets = {e["id"] for e in release.get("mappedEpisodeInfo") or [] if e.get("id")} or targets
@@ -118,7 +119,7 @@ class Replacer:
                 )
             )
             if any(targets & set(job.targets) for job in active):
-                raise ReplaceError("A replacement for this is already on its way.")
+                raise ReplaceError("A version someone picked for this is already on its way.")
 
         history = await self._history(service, item_id, season)
         job = Replacement(
@@ -260,8 +261,8 @@ class Replacer:
     def _finish(job: Replacement, state: str, detail: str = "") -> str:
         job.state, job.detail = state, detail
         if state == "done":
-            return f"✅ **{job.title}** was replaced with the version you picked. {detail}".strip()
-        return f"❌ Couldn't replace **{job.title}**. {detail}"
+            return f"✅ **{job.title}** is now the version you picked. {detail}".strip()
+        return f"❌ Couldn't switch **{job.title}** to the version you picked. {detail}"
 
     def recent(self, user_id: int, limit: int = 10) -> list[Replacement]:
         with self.bot.Session() as session:

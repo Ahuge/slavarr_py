@@ -18,7 +18,7 @@ from discord_app.replacer import Replacer
 from discord_app.stuck import StuckWatcher
 from discord_app.request_tracker import RequestTracker
 from discord_app.ui import SafeView, report_error
-from discord_app.version_picker import VersionPickerView, looks_like, quality_name, size_text
+from discord_app.version_picker import VersionPickerView, is_wanted, looks_like, quality_name, size_text
 
 log = logging.getLogger(__name__)
 
@@ -663,20 +663,13 @@ class ContentCommands(commands.Cog):
         name = f"{movie.get('title')} ({movie.get('year')})"
         title = f"**{name}**"
         current = movie.get("movieFile")
-        options = {}
+        options = {
+            "replace": pick_movie(self.bot, movie["id"], name, current["id"] if current else 0),
+            "has_copy": bool(current),
+        }
         if current:
             title += f"\nYou have: {quality_name(current)}, {size_text(current.get('size'))}."
-
-            async def replace(i: discord.Interaction, release: dict):
-                await self.bot.replacer.start(
-                    service="radarr", item_id=movie["id"], title=name, files={movie["id"]: current["id"]},
-                    release=release, user_id=i.user.id,
-                )
-
-            options = {
-                "replace": replace,
-                "avoid": await self.bot.replacer.releases_to_avoid("radarr", movie["id"], None, {current["id"]}),
-            }
+            options["avoid"] = await self.bot.replacer.releases_to_avoid("radarr", movie["id"], None, {current["id"]})
         releases = await self.bot.radarr.get_releases(movie["id"])
         if current:
             # Files added before Radarr kept history can only be recognised by their size
@@ -725,20 +718,10 @@ class ContentCommands(commands.Cog):
         title = f"**{name}**"
         files = {e["id"]: e.get("episodeFileId") or 0 for e in episodes}
         have = {file_id for file_id in files.values() if file_id}
-        options = {}
+        options = {"replace": pick_episodes(self.bot, series["id"], name, season, files), "has_copy": bool(have)}
         if have:
             title += f"\nYou have {sum(map(bool, files.values()))} of {len(files)} episode(s)."
-
-            async def replace(i: discord.Interaction, release: dict):
-                await self.bot.replacer.start(
-                    service="sonarr", item_id=series["id"], title=name, files=files,
-                    release=release, user_id=i.user.id, season=season,
-                )
-
-            options = {
-                "replace": replace,
-                "avoid": await self.bot.replacer.releases_to_avoid("sonarr", series["id"], season, have),
-            }
+            options["avoid"] = await self.bot.replacer.releases_to_avoid("sonarr", series["id"], season, have)
         await self._send_versions(interaction, sonarr, releases, title, "series_status", **options)
 
     @app_commands.command(name="movie_optimize", description="Make an extra copy of a movie for an old TV")
@@ -1279,7 +1262,9 @@ class QualitySelect(discord.ui.Select):
                     ephemeral=True
                 )
                 await movie_view.start_auto_update(interaction, msg)
-                await maybe_offer_release_picker_for_movie(interaction, data["id"], expected_quality_label=qlabel)
+                await maybe_offer_release_picker_for_movie(
+                    interaction, data["id"], expected_quality_label=qlabel, title=data.get("title") or "Your movie"
+                )
             else:
                 tvdb_id = self.payload.get("tvdb_id")
                 tmdb_id = self.payload.get("tmdb_id")
@@ -1317,7 +1302,8 @@ class QualitySelect(discord.ui.Select):
                     interaction,
                     series_id=data["id"],
                     episode=ep,
-                    expected_quality_label=qlabel
+                    expected_quality_label=qlabel,
+                    title=title,
                 )
         except Exception as e:
             log.exception("Add failed: %s", e)
@@ -1329,11 +1315,37 @@ class QualitySelect(discord.ui.Select):
 # ============== Release fallback helpers & views ==============
 
 
+def pick_movie(bot: SlavarrBot, movie_id: int, title: str, file_id: int = 0):
+    """What the version picker does with the chosen release of a movie."""
+    async def pick(i: discord.Interaction, release: dict):
+        await bot.replacer.start(
+            service="radarr", item_id=movie_id, title=title, files={movie_id: file_id}, release=release, user_id=i.user.id,
+        )
+    return pick
+
+
+def pick_episodes(bot: SlavarrBot, series_id: int, title: str, season: int, files: dict[int, int]):
+    """What the version picker does with the chosen release of a season or episode."""
+    async def pick(i: discord.Interaction, release: dict):
+        await bot.replacer.start(
+            service="sonarr", item_id=series_id, title=title, files=files, release=release, user_id=i.user.id, season=season,
+        )
+    return pick
+
+
+async def already_downloading(service, key: str, item_id: int) -> bool:
+    try:
+        return any(q.get(key) == item_id for q in await service.get_queue())
+    except Exception as e:
+        log.warning("Queue lookup failed: %r", e)
+        return False
+
+
 async def maybe_offer_release_picker_for_movie(
-    interaction: discord.Interaction, movie_id: int, expected_quality_label: str
+    interaction: discord.Interaction, movie_id: int, expected_quality_label: str, title: str = "Your movie"
 ):
     """
-    After a movie add, check releases cache. If none match expected quality, present a picker.
+    Adding a movie makes Radarr search and download by itself. Only offer a choice if it found nothing it wants.
     """
     assert isinstance(interaction.client, SlavarrBot)
     bot: SlavarrBot = interaction.client
@@ -1342,16 +1354,10 @@ async def maybe_offer_release_picker_for_movie(
     except Exception as e:
         log.warning("Release lookup failed: %r", e)
         releases = []
-    matches = [
-        r
-        for r in releases
-        if str(r.get("quality", {}).get("quality", {}).get("name", "")).lower()
-        == expected_quality_label.lower()
-    ]
-    if matches:
+    if any(map(is_wanted, releases)) or await already_downloading(bot.radarr, "movieId", movie_id):
         # success path
         await interaction.followup.send(
-            "✅ Added and releases match your profile.", ephemeral=True
+            "✅ Found a good version, so it will download by itself. To choose another, use `/movie_versions`.", ephemeral=True
         )
         return
     # Offer picker of available releases
@@ -1369,9 +1375,11 @@ async def maybe_offer_release_picker_for_movie(
                 ephemeral=True,
             )
         return
-    view = VersionPickerView(bot.radarr, releases, "movie_status")
+    view = VersionPickerView(
+        bot.radarr, releases, "movie_status", replace=pick_movie(bot, movie_id, title), has_copy=False
+    )
     await interaction.followup.send(
-        f"⚠️ No **{expected_quality_label}** releases found right now. {view.summary()}",
+        f"⚠️ Nothing that suits **{expected_quality_label}** right now. {view.summary()}",
         view=view,
         ephemeral=True,
     )
@@ -1382,9 +1390,10 @@ async def maybe_offer_release_picker_for_series(
     series_id: int,
     episode: dict | None,
     expected_quality_label: str,
+    title: str = "Your show",
 ):
     """
-    After a series add, check a representative episode's releases.
+    Adding a series makes Sonarr search by itself. Only offer a choice if it wants nothing for this episode.
     """
     assert isinstance(interaction.client, SlavarrBot)
     bot: SlavarrBot = interaction.client
@@ -1399,15 +1408,9 @@ async def maybe_offer_release_picker_for_series(
     except Exception as e:
         log.warning("Release lookup failed: %r", e)
         releases = []
-    matches = [
-        r
-        for r in releases
-        if str(r.get("quality", {}).get("quality", {}).get("name", "")).lower()
-        == expected_quality_label.lower()
-    ]
-    if matches:
+    if any(map(is_wanted, releases)) or await already_downloading(bot.sonarr, "episodeId", episode["id"]):
         await interaction.followup.send(
-            "✅ Series added and releases match your profile.", ephemeral=True
+            "✅ Found good versions, so they will download by themselves. To choose others, use `/series_versions`.", ephemeral=True
         )
         return
     if not releases:
@@ -1423,9 +1426,17 @@ async def maybe_offer_release_picker_for_series(
                 ephemeral=True,
             )
         return
-    view = VersionPickerView(bot.sonarr, releases, "series_status")
+    season = episode.get("seasonNumber") or 0
+    files = {
+        e["id"]: e.get("episodeFileId") or 0
+        for e in await bot.sonarr.get_episode_list(series_id) if e.get("seasonNumber") == season
+    } or {episode["id"]: 0}
+    view = VersionPickerView(
+        bot.sonarr, releases, "series_status", has_copy=False,
+        replace=pick_episodes(bot, series_id, f"{title}, season {season}", season, files),
+    )
     await interaction.followup.send(
-        f"⚠️ No **{expected_quality_label}** releases found right now. {view.summary()}",
+        f"⚠️ Nothing that suits **{expected_quality_label}** right now. {view.summary()}",
         view=view,
         ephemeral=True,
     )

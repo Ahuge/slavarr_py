@@ -8,6 +8,7 @@ import pytest
 
 import discord_app.discord_bot as b
 from discord_app.ui import GENERIC_ERROR
+from discord_app.version_picker import GrabButton
 from discord_app.services.radarr import MovieResult, RadarrClient
 from discord_app.services.sonarr import SeriesResult, SonarrClient
 
@@ -175,13 +176,31 @@ class TestReleasePicker:
             "quality": {"quality": {"name": quality}},
         }
 
-    async def test_offered_only_without_a_match(self, bot, interaction):
-        bot.radarr.get_releases.return_value = [self.release(1, "HD-1080p")]
+    NO = {"rejections": ["Not enough seeders: 0. Minimum seeders: 1"]}
+
+    @pytest.mark.parametrize("rejections", [[], ["Release in queue is of equal or higher preference: WEBDL-1080p v1"]])
+    async def test_not_offered_when_radarr_finds_one(self, bot, interaction, rejections):
+        bot.radarr.get_releases.return_value = [self.release(1) | self.NO, self.release(2) | {"rejections": rejections}]
+        await b.maybe_offer_release_picker_for_movie(interaction, 1, "HD - 720p/1080p")
+        assert "will download by itself" in sent(interaction)
+        assert "view" not in interaction.followup.send.call_args.kwargs
+
+    async def test_not_offered_while_downloading(self, bot, interaction):
+        bot.radarr.get_releases.return_value = [self.release(1) | self.NO]
+        bot.radarr.get_queue.return_value = [{"movieId": 1}]
         await b.maybe_offer_release_picker_for_movie(interaction, 1, "HD-1080p")
-        assert "match your profile" in sent(interaction)
-        bot.radarr.get_releases.return_value = [self.release(1)]
-        await b.maybe_offer_release_picker_for_movie(interaction, 1, "HD-1080p")
-        assert isinstance(interaction.followup.send.call_args.kwargs["view"], b.VersionPickerView)
+        assert "will download by itself" in sent(interaction)
+
+    async def test_offered_when_radarr_wants_nothing(self, bot, interaction):
+        bot.radarr.get_releases.return_value = [self.release(1) | self.NO]
+        bot.radarr.get_queue.return_value = [{"movieId": 2}]
+        bot.replacer.start = AsyncMock()
+        await b.maybe_offer_release_picker_for_movie(interaction, 1, "HD-1080p", title="Movie")
+        view = interaction.followup.send.call_args.kwargs["view"]
+        assert child(view, GrabButton).label == "Grab this version"  # nothing to replace yet
+        await view.replace(interaction, view.releases[0])
+        kwargs = bot.replacer.start.call_args.kwargs
+        assert (kwargs["title"], kwargs["files"]) == ("Movie", {1: 0})
 
     async def test_lookup_failure_falls_back_to_search(self, bot, interaction):
         bot.radarr.get_releases.side_effect = http_error()
@@ -191,9 +210,17 @@ class TestReleasePicker:
     async def test_series_picker(self, bot, interaction):
         await b.maybe_offer_release_picker_for_series(interaction, 1, None, "HD-1080p")
         assert "No missing aired episodes" in sent(interaction)
+        episode = {"id": 3, "seasonNumber": 1}
+        bot.sonarr.get_episode_list.return_value = [episode, {"id": 4, "seasonNumber": 1}, {"id": 5, "seasonNumber": 2}]
+        bot.sonarr.get_releases_for_episode.return_value = [self.release(1) | self.NO]
+        bot.replacer.start = AsyncMock()
+        await b.maybe_offer_release_picker_for_series(interaction, 1, episode, "HD-1080p")
+        view = interaction.followup.send.call_args.kwargs["view"]
+        await view.replace(interaction, view.releases[0])
+        assert bot.replacer.start.call_args.kwargs["files"] == {3: 0, 4: 0}
         bot.sonarr.get_releases_for_episode.return_value = [self.release(1)]
-        await b.maybe_offer_release_picker_for_series(interaction, 1, {"id": 3}, "HD-1080p")
-        assert isinstance(interaction.followup.send.call_args.kwargs["view"], b.VersionPickerView)
+        await b.maybe_offer_release_picker_for_series(interaction, 1, episode, "HD-1080p")
+        assert "will download by themselves" in sent(interaction)
 
 
 class TestEmbeds:

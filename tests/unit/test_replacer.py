@@ -143,7 +143,21 @@ class TestMovie:
         assert h.server.commands[0]["files"][0]["downloadId"] == "NEW"
         assert h.job.state == "done"
         h.user.send.assert_awaited_once()
-        assert "was replaced" in h.message
+        assert "is now the version you picked" in h.message
+
+    async def test_pick_wins_over_the_automatic_download(self, make):
+        """Radarr grabbed a version by itself, and imports it before the picked one."""
+        h = make()
+        h.server.files[7] = 0  # just added
+        await h.start()
+        h.server.files[7] = 71
+        h.server.log("downloadFolderImported", 7, "AUTO", "Auto.Release", fileId="71")
+        await h.tick()
+        assert h.job.state == "active"
+        h.server.state("importPending")
+        h.server.preview = [h.server.file(7)]
+        await h.tick(times=6)
+        assert h.job.state == "done" and h.server.files == {7: 1071}
 
     async def test_radarr_imports_it_itself(self, make):
         h = make()
