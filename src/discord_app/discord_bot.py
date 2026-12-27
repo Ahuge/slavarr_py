@@ -788,7 +788,7 @@ class ContentCommands(commands.Cog):
         else:
             await interaction.response.send_modal(FeedbackModal(self.bot.feedback))
 
-    @app_commands.command(name="replacements", description="Check on the versions you asked to replace")
+    @app_commands.command(name="replacements", description="Check on the versions you picked")
     async def replacements(self, interaction: discord.Interaction):
         icons = {"active": "⏳", "done": "✅", "failed": "❌"}
         lines = [
@@ -796,7 +796,7 @@ class ContentCommands(commands.Cog):
             for job in self.bot.replacer.recent(interaction.user.id)
         ]
         await interaction.response.send_message(
-            "\n".join(lines) or "You haven't asked for any replacements.", ephemeral=True
+            "\n".join(lines) or "You haven't picked any versions yet.", ephemeral=True
         )
 
     async def _send_versions(self, interaction, service, releases, title, status_command, **options):
@@ -1427,9 +1427,13 @@ async def maybe_offer_release_picker_for_series(
             )
         return
     season = episode.get("seasonNumber") or 0
+    try:
+        episodes = await bot.sonarr.get_episode_list(series_id)
+    except Exception as e:  # the show is added, so this must not look like a failed add
+        log.warning("Episode lookup failed: %r", e)
+        episodes = []
     files = {
-        e["id"]: e.get("episodeFileId") or 0
-        for e in await bot.sonarr.get_episode_list(series_id) if e.get("seasonNumber") == season
+        e["id"]: e.get("episodeFileId") or 0 for e in episodes if e.get("seasonNumber") == season
     } or {episode["id"]: 0}
     view = VersionPickerView(
         bot.sonarr, releases, "series_status", has_copy=False,

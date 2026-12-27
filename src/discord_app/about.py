@@ -25,7 +25,7 @@ HELP = [
         ("series_optimize", "Make an extra copy of an episode for an old TV"),
     ]),
     ("💬 Other", [
-        ("replacements", "Check on the copies you asked to swap"),
+        ("replacements", "Check on the versions you picked"),
         ("feedback", "Send an idea or report a problem"),
         ("help", "Show this list"),
     ]),

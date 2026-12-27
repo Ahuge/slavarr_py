@@ -218,6 +218,11 @@ class TestReleasePicker:
         view = interaction.followup.send.call_args.kwargs["view"]
         await view.replace(interaction, view.releases[0])
         assert bot.replacer.start.call_args.kwargs["files"] == {3: 0, 4: 0}
+        bot.sonarr.get_episode_list.side_effect = http_error()
+        await b.maybe_offer_release_picker_for_series(interaction, 1, episode, "HD-1080p")
+        view = interaction.followup.send.call_args.kwargs["view"]
+        await view.replace(interaction, view.releases[0])
+        assert bot.replacer.start.call_args.kwargs["files"] == {3: 0}
         bot.sonarr.get_releases_for_episode.return_value = [self.release(1)]
         await b.maybe_offer_release_picker_for_series(interaction, 1, episode, "HD-1080p")
         assert "will download by themselves" in sent(interaction)

@@ -254,7 +254,7 @@ class Replacer:
             reason += " Your current copy is still there."
         else:
             log.error("Replacement %s (%s) failed and no file is present", job.id, job.title)
-            reason += " ⚠️ There is no copy in the library right now, so please tell the server owner."
+            reason += " ⚠️ There is no copy in the library right now. If you had one before, please tell the server owner."
         return self._finish(job, "failed", reason)
 
     @staticmethod
