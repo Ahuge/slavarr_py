@@ -97,11 +97,12 @@ async def test_first_run_is_one_summary(h):
 
 async def test_season_pack_is_one_download(h):
     await first_summary(h)
+    # Sonarr puts the size of the whole download on every episode
     h.bot.sonarr.get_queue.return_value = [rec("pack", "Show S01", GB, "importPending", f"Episode {i}") for i in range(10)]
     await h.tick()
     await h.tick(150)
     assert len(h.sent) == 1
-    assert h.sent[0].count("\n- ") == 1 and "10.0 GB" in h.sent[0]
+    assert h.sent[0].count("\n- ") == 1 and "(1.0 GB," in h.sent[0]
 
 
 async def test_restart_does_not_repeat(h):
