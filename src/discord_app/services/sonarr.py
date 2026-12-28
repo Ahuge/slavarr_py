@@ -379,6 +379,17 @@ class SonarrClient:
         r.raise_for_status()
         return r.json()
 
+    async def get_episode_file(self, file_id: int) -> dict:
+        r = await self._client.get(f"{self.base_url}/api/v3/episodefile/{file_id}", headers={"X-Api-Key": self.api_key})
+        r.raise_for_status()
+        return r.json()
+
+    async def renames_episodes(self) -> bool:
+        """Whether Sonarr names imported files itself, instead of keeping the download's name."""
+        r = await self._client.get(f"{self.base_url}/api/v3/config/naming", headers={"X-Api-Key": self.api_key})
+        r.raise_for_status()
+        return bool(r.json().get("renameEpisodes"))
+
     async def preview_import(self, download_id: str) -> list[dict]:
         """List a finished download's files, with any objections to importing them."""
         r = await self._client.get(

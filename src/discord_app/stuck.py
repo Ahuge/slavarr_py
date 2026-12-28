@@ -1,9 +1,13 @@
-"""Tell the owner when Radarr or Sonarr can't import a finished download. Only reports; never deletes or imports."""
+"""Tell the owner when Radarr or Sonarr can't import a finished download.
+
+Never deletes anything. The only thing it imports is a misnamed episode, when there is no doubt which one it is.
+"""
 import logging
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
+from discord_app import misnamed
 from discord_app.db import Replacement, StuckDownload
 
 log = logging.getLogger(__name__)
@@ -41,7 +45,8 @@ def group(records: list[dict], service: str) -> dict[str, dict]:
         if not did or r.get("trackedDownloadState") not in STATES:
             continue
         g = found.setdefault(
-            did, {"id": did, "service": service, "name": r.get("title") or "Unnamed download", "size": 0, "reasons": [], "added": None}
+            did, {"id": did, "service": service, "name": r.get("title") or "Unnamed download", "size": 0, "reasons": [], "added": None,
+                  "series": r.get("seriesId"), "blocked": r.get("trackedDownloadState") == "importBlocked"}
         )
         g["size"] = max(g["size"], r.get("size") or 0)  # every record has the size of the whole download
         added = parse_time(r.get("added"))
@@ -79,6 +84,21 @@ def messages(items: list[dict]) -> list[str]:
 class StuckWatcher:
     def __init__(self, bot):
         self.bot = bot
+        self.tried: set[str] = set()  # downloads we looked at for a misnamed episode
+
+    async def _fix_misnamed(self, d: dict) -> str | None:
+        if (
+            d["service"] != "sonarr" or not d["blocked"] or not d["series"] or d["id"] in self.tried
+            or not any(r.lower().startswith(misnamed.WHOLE_SEASON) for r in d["reasons"])
+        ):
+            return None
+        try:
+            message = await misnamed.fix(self.bot.sonarr, d["id"], d["series"])
+        except Exception as e:
+            log.warning("Could not fix the misnamed episode in %s: %r", d["name"], e)
+            return None  # try again next time
+        self.tried.add(d["id"])
+        return message
 
     async def _queue(self, name: str):
         client = getattr(self.bot, name, None)
@@ -103,12 +123,19 @@ class StuckWatcher:
                 seen.update(queue)
         if not reachable:
             return
-        current = now()
         with self.bot.Session() as session:
             handled = {
                 j.download_id for j in session.scalars(select(Replacement).where(Replacement.state == "active"))
                 if j.download_id
             }
+        for did, d in list(seen.items()):
+            fixed = None if did in handled else await self._fix_misnamed(d)
+            if fixed:
+                del seen[did]
+                log.info("%s", fixed)
+                await self.bot.notify(owner, fixed)
+        current = now()
+        with self.bot.Session() as session:
             rows = {r.download_id: r for r in session.scalars(select(StuckDownload))}
             for did, d in seen.items():
                 if did not in rows:

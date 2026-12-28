@@ -33,6 +33,15 @@ The 8 GB limit also applies to a full season in one download, so large season pa
 MeGusta and LAMA versions have their own scores, with x265 above x264. "x265 (any group)" adds 40 for everyone else.
 Keep it below 50, or it would let big files past the minimum score. Quality order counts before any of these scores.
 
+## File names
+
+Sonarr's "Rename Episodes" is on (Settings > Media Management, since 2026-12-28). New episodes get names like
+`Show - S01E01 - Title WEBRip-1080p.mkv`. Older files keep their names, and files that are still seeding aren't touched.
+
+**Keep it on.** When one file of a season is named after the whole season, Sonarr can't tell which episode it is. The
+bot then imports it if exactly one episode is missing and the size fits, and tells the owner. With renaming off the
+file would keep its bad name, so the bot leaves it alone and only reports it.
+
 ## Replaced files
 
 Both apps move replaced files to a recycle bin (`/movies/.recycle/` and `/tv/.recycle/`) and empty it after 7 days.
