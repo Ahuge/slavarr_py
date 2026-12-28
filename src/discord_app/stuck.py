@@ -43,7 +43,7 @@ def group(records: list[dict], service: str) -> dict[str, dict]:
         g = found.setdefault(
             did, {"id": did, "service": service, "name": r.get("title") or "Unnamed download", "size": 0, "reasons": [], "added": None}
         )
-        g["size"] += r.get("size") or 0
+        g["size"] = max(g["size"], r.get("size") or 0)  # every record has the size of the whole download
         added = parse_time(r.get("added"))
         if added and (g["added"] is None or added < g["added"]):
             g["added"] = added

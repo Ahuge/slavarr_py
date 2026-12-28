@@ -97,15 +97,17 @@ async def test_first_run_is_one_summary(h):
 
 async def test_season_pack_is_one_download(h):
     await first_summary(h)
+    # Sonarr puts the size of the whole download on every episode
     h.bot.sonarr.get_queue.return_value = [rec("pack", "Show S01", GB, "importPending", f"Episode {i}") for i in range(10)]
     await h.tick()
     await h.tick(150)
     assert len(h.sent) == 1
-    assert h.sent[0].count("\n- ") == 1 and "10.0 GB" in h.sent[0]
+    assert h.sent[0].count("\n- ") == 1 and "(1.0 GB," in h.sent[0]
 
 
 async def test_restart_does_not_repeat(h):
     await first_summary(h)
+    # Sonarr puts the size of the whole download on every episode
     h.bot.radarr.get_queue.return_value = [rec("old"), rec("a")]
     await h.tick()
     await h.tick(150)
@@ -117,6 +119,7 @@ async def test_restart_does_not_repeat(h):
 
 async def test_restart_remembers_first_seen(h):
     await first_summary(h)
+    # Sonarr puts the size of the whole download on every episode
     h.bot.radarr.get_queue.return_value = [rec("old"), rec("a")]
     await h.tick()
     h.clock += timedelta(minutes=150)
@@ -126,6 +129,7 @@ async def test_restart_remembers_first_seen(h):
 
 async def test_radarr_outage_still_reports_sonarr(h):
     await first_summary(h)
+    # Sonarr puts the size of the whole download on every episode
     h.bot.radarr.get_queue.side_effect = httpx.ConnectError("down")
     h.bot.sonarr.get_queue.return_value = [rec("a", "Show")]
     await h.tick()
@@ -135,6 +139,7 @@ async def test_radarr_outage_still_reports_sonarr(h):
 
 async def test_outage_keeps_the_clock(h):
     await first_summary(h)
+    # Sonarr puts the size of the whole download on every episode
     h.bot.radarr.get_queue.return_value = [rec("old"), rec("a")]
     await h.tick()
     h.bot.radarr.get_queue.side_effect = httpx.ConnectError("down")
@@ -154,6 +159,7 @@ async def test_both_down_does_nothing(h):
 
 async def test_skips_active_replacement(h):
     await first_summary(h)
+    # Sonarr puts the size of the whole download on every episode
     with h.bot.Session() as session:
         session.add(Replacement(
             user_id=1, service="radarr", item_id=1, title="M", release_title="r", release_guid="g",
@@ -168,6 +174,7 @@ async def test_skips_active_replacement(h):
 
 async def test_many_split_under_limit(h):
     await first_summary(h)
+    # Sonarr puts the size of the whole download on every episode
     h.bot.radarr.get_queue.return_value = [
         rec(str(i), "N" * 140, reason="R" * 400) for i in range(30)
     ]
@@ -179,6 +186,7 @@ async def test_many_split_under_limit(h):
 
 async def test_failed_message_is_retried(h):
     await first_summary(h)
+    # Sonarr puts the size of the whole download on every episode
     h.bot.notify.return_value = False
     h.bot.radarr.get_queue.return_value = [rec("old"), rec("a")]
     await h.tick()
