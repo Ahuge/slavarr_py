@@ -77,13 +77,25 @@ async def fix(sonarr, download_id: str, series_id: int, *, wait: float = 3, trie
         return None
     file, episode = found
     command = await sonarr.import_files([{**file, "episodes": [episode], "releaseType": "singleEpisode"}], download_id)
-    for _ in range(tries):
-        await asyncio.sleep(wait)
-        state = await sonarr.get_command(command["id"])
-        if not state or state.get("status") not in ("queued", "started"):
-            break
-    now = next((e for e in await sonarr.get_episode_list(series_id) if e["id"] == episode["id"]), {})
+    name = f"{file['series'].get('title')} S{episode['seasonNumber']:02d}E{episode['episodeNumber']:02d}"
+    unconfirmed = (
+        f"⏳ I asked Sonarr to import **{name}** from a file named after the whole season, "
+        "but I couldn't confirm that it worked. Please check that it's there and is the right episode."
+    )
+    try:
+        for _ in range(tries):
+            await asyncio.sleep(wait)
+            state = await sonarr.get_command(command["id"])
+            running = bool(state) and state.get("status") in ("queued", "started")
+            if not running:
+                break
+        now = next((e for e in await sonarr.get_episode_list(series_id) if e["id"] == episode["id"]), {})
+    except Exception as e:
+        log.warning("Could not check the import of the misnamed file in %s: %r", download_id, e)
+        return unconfirmed
     if not now.get("hasFile"):
+        if running:
+            return unconfirmed
         log.warning("Import of the misnamed file in %s didn't work", download_id)
         return None
     try:
@@ -91,7 +103,6 @@ async def fix(sonarr, download_id: str, series_id: int, *, wait: float = 3, trie
     except Exception as e:
         log.warning("Could not read the imported file: %r", e)
         info = {}
-    name = f"{file['series'].get('title')} S{episode['seasonNumber']:02d}E{episode['episodeNumber']:02d}"
     return (
         f"✅ I imported **{name}** ({episode.get('title')}). Its file was named after the whole season, "
         f"and it was the only episode missing. {length_note(minutes(info.get('runTime')), episode.get('runtime'))}"

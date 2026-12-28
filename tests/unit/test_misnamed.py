@@ -78,8 +78,8 @@ def test_length_note():
 class Sonarr:
     """Answers Sonarr's requests, and imports what it is asked to."""
 
-    def __init__(self, renames=True, works=True):
-        self.renames, self.works = renames, works
+    def __init__(self, renames=True, works=True, command="completed"):
+        self.renames, self.works, self.command = renames, works, command
         self.eps, self.commands = episodes(1), []
         self.client = SonarrClient("http://host", "key")
         self.client._client = httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
@@ -92,13 +92,15 @@ class Sonarr:
             if self.works:
                 self.eps = episodes()
             return httpx.Response(200, json={"id": 5})
+        if path == "command/5" and self.command is None:
+            return httpx.Response(500)
         records = [] if self.commands and self.works else [
             {"downloadId": "D", "title": "Show S01", "size": 1, "seriesId": 194, "trackedDownloadState": "importBlocked",
              "statusMessages": [{"messages": [ALREADY["reason"], WHOLE["reason"]]}]}
         ] * 6
         return httpx.Response(200, json={
             "config/naming": {"renameEpisodes": self.renames}, "manualimport": [odd(), *PACK], "episode": self.eps,
-            "command/5": {"status": "completed"}, "episodefile/9": {"mediaInfo": {"runTime": "50:44"}},
+            "command/5": {"status": self.command}, "episodefile/9": {"mediaInfo": {"runTime": "50:44"}},
             "queue": {"records": records},
         }[path])
 
@@ -140,6 +142,14 @@ async def test_needs_renaming_to_be_on(run):
 async def test_failed_import_is_tried_once(run):
     sonarr = Sonarr(works=False)
     assert await run(sonarr, ticks=3) == [] and len(sonarr.commands) == 1
+
+
+@pytest.mark.parametrize("command", ["started", None])  # still running, or Sonarr stops answering
+async def test_tells_the_owner_about_an_import_it_cannot_confirm(run, command):
+    sonarr = Sonarr(works=False, command=command)
+    sent = await run(sonarr, ticks=2)
+    assert len(sonarr.commands) == 1
+    assert len(sent) == 1 and "Show S01E01" in sent[0] and "couldn't confirm" in sent[0]
 
 
 async def test_leaves_replacements_to_the_replacer(run):
